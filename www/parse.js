@@ -9,7 +9,7 @@ const dict = new Map(); let ranks = null;
 function loadDict(text) {
   for (const ln of text.split('\n')) {
     const a = ln.split('\t'); if (a.length < 6) continue;
-    dict.set(a[0], { w: a[0], p: a[1], zh: a[2], tag: a[3], rank: +a[4] || 99999, lemma: a[5] });
+    dict.set(a[0], { w: a[0], p: a[1].replace(/\^/g,'ɡ'), zh: a[2], tag: a[3], rank: +a[4] || 99999, lemma: a[5] });
   }
   // 两个字母以内的词条多是缩写，只放真正的小词，免得把长词切碎
   const small = new Set('a i am an as at be by do go he if in is it me my no of on or so to up us we'.split(' '));
@@ -20,7 +20,7 @@ const look = w => dict.get(String(w).toLowerCase());
 
 /* ---------- 识别结果里粘连的英文按词频切开 ---------- */
 // 词典只列原形，复数按原形降一档算
-const rankOf = w => { const r = ranks.get(w); if (r !== undefined || w.length < 5 || !w.endsWith('s')) return r; const b = ranks.get(w.slice(0, -1)); return b === undefined ? b : b * 2 + 200; };
+const rankOf = w => { const r = ranks.get(w); if (r !== undefined || w.length < 5 || !w.endsWith('s')) return r; const b = ranks.get(w.slice(0, -1)) ?? (w.endsWith('ies') ? ranks.get(w.slice(0,-3)+'y') : undefined); return b === undefined ? b : b * 2 + 200; };
 function unglue(tok) {
   const low = tok.toLowerCase(), n = low.length;
   if (n < 5 || dict.has(low)) return tok;
@@ -49,19 +49,55 @@ const POS_ONLY = new RegExp('^[\\s&/,;.]*(?:' + P + '\\.?[\\s&/,;]*)+$', 'i');
 const PHON = new RegExp('\\[[^\\]' + C + ']{1,40}\\]|/[^/' + C + ']*[əɪʊʌɔæɑɒɜθðʃʒŋːˈˌ][^/' + C + ']*/');
 const HEAD = new Set(['english', 'word', 'words', 'word list', 'wordlist', 'vocabulary', 'chinese', 'meaning', 'tips', 'topsage.com']);
 
+// 在拆词前排除网址、出版信息及目录。旧词书也用同一组规则，原始数据保留。
+const WEB = /(?:\b(?:https?|www)\s*[:.]|[a-z0-9-]\s*\.\s*(?:com|org|net|cn|edu|gov|html?|pdf)\b|[\w.-]+@[\w.-]+\.[a-z]+|forum[-\d]+|topsage)/i;
+const META = /(?:出版社|出版有限公司|编著|附赠光盘|更新版|第\s*\d+\s*版|下载地址|版权所有|大家论坛|^\s*(?:tips?\s*[:：]|isbn\b|copyright\b)|\b(?:university|machine|publishing|academic)\s+press\b|[.·…]{5,})/i;
+const SHORT = /^(?:uk|us|it|tv|cd|pc|id|cv|hr|pr|ad|pm|am|ai|eu|un|ok|hi|go|up|no|so|we|me|my|or|do|at|be|to|on|in|by|an|of|as|he|is|if|ox|ma|ba|dr|mr|ms|ex|vs)$/i;
+const rejectLine = line => WEB.test(line) || META.test(line);
+function suspect(e, scan = false) {
+  const w = String(e.w || '').trim(), meaning = e.zh || '';
+  if (e.verified) return false;
+  if (!w || rejectLine(w) || META.test(meaning) || WEB.test(e.syn || '') ||
+      /^(?:com|www|http[s]?|html?|e-?mail\s*:|telts|ielts|mp|ie|cn|org|net|pdf|tips?)$/i.test(w) ||
+      /^(?:机(?:[经超].?汇?|.汇|避)?|注释|大家网|词汇|基础版|提高版|进阶版)$/.test(meaning) ||
+      /[<>{}\[\]@_\\=]|[a-z]\d+[a-z]|\.[a-z]{3}/i.test(w)) return true;
+  if (!scan) return false;
+  if (w.length < 3 && !SHORT.test(w) || /\s[a-z]\s/.test(w.replace(/ a /g,' '))) return true;
+  if (/[^\x00-\x7f]/.test(w.replace(/[’‘–—…]/g,'')) || /\b(?:adi|adv|adj|vt|vi|prep|pron)$/i.test(w)) return true;
+  const tokens = w.toLowerCase().split(/[\s/()-]+/).filter(Boolean);
+  return !look(w) && tokens.some(t => /^[a-z]+$/.test(t) && !['a','i','sb','sth'].includes(t) &&
+    (t.length < 3 ? !SHORT.test(t) : !baseWord(t) && !/^[A-Z]{2,5}$/.test(w)));
+}
+function baseWord(word) {
+  const w = String(word).toLowerCase().replace(/’/g,"'"), d = look(w);
+  if (d) return look(d.lemma) || d;
+  const forms = [];
+  if (/ies$|ied$/.test(w)) forms.push(w.slice(0,-3)+'y');
+  if (/(?:ing|ed)$/.test(w)) {
+    const stem = w.replace(/(?:ing|ed)$/, '');
+    forms.push(stem+'e',stem);
+    if (/(.)\1$/.test(stem)) forms.push(stem.slice(0,-1));
+  }
+  if (/s$/.test(w)) forms.push(w.slice(0,-1));
+  if (/es$/.test(w)) forms.push(w.slice(0,-2));
+  if (/'s$/.test(w)) forms.push(w.slice(0,-2));
+  return forms.map(look).find(Boolean);
+}
+
 function tidy(en) {
   en = en.replace(/^\s*(?:\d+|[A-Z])\s*[).、．]\s*/, '').replace(/[’‘]/g, "'").replace(/^[^A-Za-z]+|[^A-Za-z)]+$/g, '');
   if ((en.match(/\(/g) || []).length !== (en.match(/\)/g) || []).length) en = en.replace(/[()]/g, '');
   return en.replace(/\s+/g, ' ').trim();
 }
 function okWord(en) {
-  if (en.length < 2 || en.length > 48 || en.split(' ').length > 6 || HEAD.has(en.toLowerCase())) return false;
+  if (rejectLine(en) || en.length < 2 || en.length > 48 || en.split(' ').length > 6 || HEAD.has(en.toLowerCase())) return false;
   if (/https?|www\.|[=<>_@]/.test(en)) return false;
   const d = look(en); return !(d && d.rank < 120 && !en.includes(' '));
 }
 function entry(w, zh, pos, p, syn) {
   zh = hasZh(zh || '') ? zh.replace(/\s+/g, '').replace(/^[，,;；:：。.、\-–—*)）]+|[，,;；:：。.、\-–—*(（]+$/g, '') : '';
   const d = look(w); pos = (pos || '').trim();
+  if (!zh && !d) zh = baseWord(w)?.zh || "";
   if (!zh && d) { zh = d.zh; pos = ''; }
   if (!p && d && d.p) p = '/' + d.p + '/';
   return { w, zh: (pos ? pos + ' ' : '') + zh, p: p || '', syn: syn || '', s: '' };
@@ -79,6 +115,7 @@ function splitEn(en) {
   const one = tidy(en); return okWord(one) ? [[one, '']] : [];
 }
 function fromLine(line) {
+  if (rejectLine(line)) return [];
   line = line.replace(/\u3000/g, ' ').replace(/([A-Za-z)…])\s*(?:一|һ)\s*(?=[A-Za-z])/g, '$1 – ')
     .replace(/[（(]\s*Q[^）)]*[）)]?/g, ' ').replace(new RegExp('([A-Za-z\\s])[（(][^（()）]*[' + C + '][^（()）]*[）)]', 'g'), '$1 ');
   let phon = ''; const m = PHON.exec(line); if (m) { phon = m[0]; line = line.replace(phon, ' '); }
@@ -96,6 +133,7 @@ function fromLine(line) {
 }
 /* 表格一行 → 词条 */
 function fromRow(cells) {
+  if (rejectLine(cells.join(' '))) return [];
   cells = cells.map(c => String(c === null || c === undefined ? '' : c).replace(/\s+/g, ' ').trim()).filter(Boolean);
   let word = '', zh = '', phon = '', pos = ''; const extra = [];
   for (const c of cells) {
@@ -131,18 +169,48 @@ function rowsOf(boxes) {
   return rows.map(r => r.b.sort((a, b) => a[0] - b[0]));
 }
 /* 图片词表：同一行里英中相邻；整行只有英文时到正下方找中文 */
-function wordsFromBoxes(boxes) {
+function wordsFromBoxes(boxes, keepReview=false) {
   const out = [], used = new Set();
-  for (const row of rowsOf(boxes)) {
-    if (row.some(b => hasZh(b[4])) && row.some(b => /[A-Za-z]{3}/.test(b[4]))) {
-      out.push(...fromLine(row.map(b => b[4].replace(new RegExp('([' + C + '])(?=[A-Za-z])', 'g'), '$1 ')).join(' ').replace(/\[[^\]\s]{2,}\]?/g, ' ').replace(/[A-Za-z]{5,}/g, unglue))); continue;
+  const clean = boxes.filter(b => !rejectLine(b[4]) &&
+    !/^(?:机(?:[经超].?汇?|..汇|避)?|注释|复数|大家网|.*场景词汇|.*听力词汇|.*重要词汇|.*主题词汇)$/.test(b[4].trim()));
+  const rows = rowsOf(clean);
+  // 识别器常把音标当作拉丁字母。先移除音标区，再切分词性和粘连的英文。
+  // 部分识别框把左侧的“机经词汇”标记粘到英文前面。仅在后面另有中文释义时剥离。
+  const normal = t => t.trim().replace(/^机[\u3400-\u9fff]{0,3}(?=[A-Za-z].*[\u3400-\u9fff])/, '').replace(/[\[【][^\]】\u3400-\u9fff]{1,60}[\]】]?/g,' ')
+    .replace(/\badi\./gi,'adj.').replace(/^(?:复数|过去式)\s*/,'')
+    .replace(/^([A-Z]{2,5})[（(]([a-zA-Z ]+)[）)]/,'$2 ')
+    .replace(/[A-Za-z]{5,}/g, unglue);
+  function extract(t) {
+    t = normal(t);
+    if (!hasEn(t) || /^[\u3400-\u9fff][^a-zA-Z]{5,}/.test(t) ||
+        /[，。]$/.test(t) && t.length > 35 || /[（(][a-z]+[）)]/.test(t) && /^[^a-zA-Z]/.test(t)) return;
+    for (const e of fromLine(t)) {
+      if (suspect(e,true) && (!keepReview || suspect(e) || !e.zh)) continue;
+      const d = look(e.w);
+      if (d && d.p) e.p = '/' + d.p + '/';
+      if (d && /^num\. /.test(d.zh) && /^[一二三四五六七八九十百千万零=]+$/.test(e.zh)) e.zh=d.zh.split(/[,;；]/)[0];
+      out.push(e);
     }
-    for (const b of row) {
-      if (hasZh(b[4]) || !hasEn(b[4])) continue;
-      const h = b[3] - b[1]; let below = null;
-      for (const c of boxes) if (hasZh(c[4]) && !used.has(c) && c[1] > b[1] && c[1] - b[1] < 2.6 * h && Math.min(b[2], c[2]) > Math.max(b[0], c[0]) && (!below || c[1] < below[1])) below = c;
-      if (below) used.add(below);
-      for (const [w, s] of splitEn(unglueText(b[4]))) out.push(entry(w, below ? below[4] : '', '', '', s));
+  }
+  for (const row of rows) {
+    // 双栏里的“英文 + 中文”常已完整落在同一框，避免借用侧栏标题或另一列的释义。
+    for (let i=0; i<row.length; i++) {
+      const b = row[i], text = b[4].trim();
+      if (used.has(b) || !hasEn(text)) continue;
+      if (hasZh(text)) { extract(text); continue; }
+      const h = Math.max(1,b[3]-b[1]);
+      const chinese = c => c && !used.has(c) && hasZh(c[4]) && !hasEn(c[4]);
+      let next = row[i+1];
+      if (next && /^(?:\[.*\]|(?:adj|adv|[nv])\.)$/.test(next[4].trim())) next=row[i+2];
+      const leftFirst = chinese(row[0]) && row.filter(x=>hasEn(x[4])).length>1;
+      let pair = leftFirst && chinese(row[i-1]) ? row[i-1] : chinese(next) && next[0]-b[2]<10*h ? next : null;
+      if (!pair && chinese(row[i-1]) && b[0]-row[i-1][2]<5*h) pair=row[i-1];
+      if (!pair) {
+        for (const c of clean) if (chinese(c) && c[1] > b[1]+h*.55 && c[1]-b[1]<2.2*h &&
+          Math.min(b[2],c[2])>Math.max(b[0],c[0]) && (!pair || c[1]<pair[1])) pair=c;
+      }
+      if (pair) used.add(pair);
+      extract(text+' '+(pair ? pair[4] : ''));
     }
   }
   return out;
@@ -325,13 +393,14 @@ async function readBook(name, u8, step) {
     if (step) await step(i, n);
     if (kind === 'rows') x.forEach(r => all.push(...fromRow(r)));
     else if (kind === 'text') all.push(...fromLines(x.split('\n')));
-    else if (kind === 'ocr') all.push(...wordsFromBoxes(x));
+    else if (kind === 'ocr') all.push(...wordsFromBoxes(x,true));
     else {
       const g = gridRows(x.boxes, x.lines);
       if (g) g.rows.forEach(r => all.push(...fromRow(r)));
       if (!g) all.push(...fromLines(boxLines(x.boxes)));
     }
   });
+  if (/\.pdf$/i.test(name) || IMG.test(name)) for(const e of all) e.scan=true;
   return dedupe(all);
 }
 function dedupe(all) {
@@ -360,12 +429,12 @@ function sentences(text) {
   return out;
 }
 function examWords(text) {
-  const flat = text.replace(/’/g, "'").replace(/([A-Za-z])-\n([a-z])/g, '$1$2'), found = new Map();
+  const flat = text.split('\n').map(l => META.test(l) ? '' : l.replace(/\S*(?:https?:\/\/|www\.|\.(?:com|org|net|cn|edu|html?)\b)\S*/gi,' ')).join('\n').replace(/’/g, "'").replace(/([A-Za-z])-\n([a-z])/g, '$1$2'), found = new Map();
   for (let s of flat.split(/(?<=[.!?])\s+|\n\s*\n/)) {
     s = s.replace(/\s+/g, ' ').trim();
     for (const raw of s.match(/[A-Za-z]+(?:-[A-Za-z]+)*/g) || []) {
       if (raw.length < 4) continue;
-      let d = look(raw); if (!d) continue;
+      let d = baseWord(raw); if (!d) continue;
       if (d.lemma && dict.has(d.lemma)) d = dict.get(d.lemma);
       let f = found.get(d.w); if (!f) found.set(d.w, f = { w: d.w, zh: d.zh, p: d.p ? '/' + d.p + '/' : '', syn: '', s: '', tag: d.tag, rank: d.rank, n: 0, low: false });
       f.n++; if (/^[a-z]/.test(raw)) f.low = true;
@@ -381,6 +450,6 @@ function examWords(text) {
   }
   return out.sort((a, b) => b.pick - a.pick || order[a.level] - order[b.level] || a.rank - b.rank);
 }
-const API = { base: '', ocr: async () => { throw new Error('这里没有文字识别功能'); }, loadDict, look, fromLine, fromRow, fromLines, wordsFromBoxes, dedupe, readBook, readText, openPdf, storyPage, storySentences, sentences, examWords, unglueText, ocrLines };
+const API = { base: '', ocr: async () => { throw new Error('这里没有文字识别功能'); }, loadDict, look, baseWord, suspect, decode, csvRows, fromLine, fromRow, fromLines, wordsFromBoxes, dedupe, readBook, readText, openPdf, storyPage, storySentences, sentences, examWords, unglueText, ocrLines };
 root.Parse = API;
 })(typeof window !== 'undefined' ? window : globalThis);

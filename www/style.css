@@ -100,3 +100,19 @@ button.pri{color:var(--accink);background:var(--acc)}
 .storyName,#storyPreview .en{overflow-wrap:anywhere}
 #range .row{margin-top:14px}
 #spell .row{margin-top:14px}
+
+/* 在听写原位查词，浏览长释义时保留关闭入口。 */
+button.define{font:inherit;min-height:0;border:0;border-radius:4px;padding:.1em 0;line-height:1.55;background:transparent;color:inherit;text-decoration:underline;text-underline-offset:4px;overflow-wrap:anywhere}
+button.define:focus-visible,button.define:hover{background:var(--soft)}
+#definition{width:min(560px,94vw);max-width:94vw;max-height:85vh;max-height:85dvh;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:20px;box-shadow:0 12px 64px #43302e29;padding:0;overscroll-behavior:contain}
+#definition::backdrop{background:#35252170}
+#definition header{position:sticky;top:0;background:var(--card);padding:10px 18px;border-bottom:1px solid var(--line);margin:0}
+#definition .defBody{padding:16px 20px 24px;overflow-wrap:anywhere}
+#definition section,#lookAgain{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+#definition h3{margin:8px 0;font-size:15px;color:var(--sub)}
+#headword{font-size:clamp(23px,6vw,32px);line-height:1.26;max-width:100%}
+#definition .compare{background:var(--soft);border-radius:12px;padding:8px 14px}
+.definitionText,#lexStatus{white-space:pre-wrap;overflow-wrap:anywhere}
+#lookAgain input,#searchWord input{min-width:100px;flex:1}
+#reviewBook,[data-check],#wrongList .grow{overflow-wrap:anywhere}
+li[hidden]{display:none!important}

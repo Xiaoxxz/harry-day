@@ -182,27 +182,93 @@ public class Main extends Activity {
     }
 
     // ---- 朗读 ----
+    private String accent = "", voiceLocale = "";
+    private int attempt;
+    private String playing = "";
     private void startTts() {
         tts = new TextToSpeech(this, s -> ui.post(() -> {
             ttsState = s;
             if (s != TextToSpeech.SUCCESS) return;
-            if (tts.setLanguage(Locale.UK) < 0 && tts.setLanguage(Locale.US) < 0) ttsState = -5;
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) { }
-                @Override public void onDone(String id) { js("nativeDone", id, true, ""); }
-                @Override public void onStop(String id, boolean x) { js("nativeDone", id, true, ""); }
-                @Override public void onError(String id) { js("nativeDone", id, false, "朗读出错"); }
+                @Override public void onDone(String id) { complete(id, true); }
+                @Override public void onStop(String id, boolean x) { complete(id, false); }
+                @Override public void onError(String id) { complete(id, false); }
             });
         }));
+    }
+
+    private Runnable alternate;
+    private void complete(String request, boolean success) {
+        ui.post(() -> {
+            if (!request.equals(playing) || speaking.isEmpty()) return;
+            playing = "";
+            if (!success && alternate != null) {
+                Runnable retry = alternate;
+                alternate = null;
+                retry.run();
+                return;
+            }
+            js("nativeDone", speaking, success, success ? voiceLocale : "英文语音不可用，请在系统文字转语音设置中下载英文语音包");
+            speaking = "";
+            alternate = null;
+        });
+    }
+
+    private int priority(android.speech.tts.Voice v, Locale target) {
+        int locale = v.getLocale().equals(target) ? 3000 :
+                (Locale.UK.equals(v.getLocale()) || Locale.US.equals(v.getLocale()) ? 1500 : 0);
+        return (v.isNetworkConnectionRequired() ? 0 : 10000) + locale + v.getQuality() - v.getLatency()/4;
     }
 
     private void speakNow(String text, float rate, float pitch, String id, int tries) {
         if (!id.equals(speaking)) { js("nativeDone", id, true, ""); return; }
         if (ttsState == -9 && tries < 25) { ui.postDelayed(() -> speakNow(text, rate, pitch, id, tries + 1), 200); return; }
-        if (ttsState != 0) { js("nativeDone", id, false, "手机没有英文朗读引擎，请在系统设置搜索“文字转语音”，安装英文语音"); return; }
-        tts.setSpeechRate(rate); tts.setPitch(pitch);
-        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) js("nativeDone", id, false, "朗读出错");
+        String error = "请在系统的文字转语音设置中选择英文引擎并下载英语语音包";
+        if (ttsState != 0) { js("nativeDone", id, false, error); return; }
+        Locale target = "en-US".equals(accent) ? Locale.US : Locale.UK;
+        java.util.List<android.speech.tts.Voice> available = new java.util.ArrayList<>();
+        try {
+            java.util.Set<android.speech.tts.Voice> voices = tts.getVoices();
+            if (voices != null) for (android.speech.tts.Voice v : voices) {
+                if (!"en".equals(v.getLocale().getLanguage())) continue;
+                if (v.getFeatures() != null && v.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue;
+                if (v.isNetworkConnectionRequired() && accent.isEmpty()) continue;
+                available.add(v);
+            }
+            available.sort((a,b) -> Integer.compare(priority(b,target), priority(a,target)));
+            if (available.isEmpty()) {
+                if (tts.setLanguage(target)<0 && tts.setLanguage(target.equals(Locale.US)?Locale.UK:Locale.US)<0) {
+                    js("nativeDone", id, false, error); return;
+                }
+                android.speech.tts.Voice current = tts.getVoice();
+                if (current!=null && (!"en".equals(current.getLocale().getLanguage()) ||
+                        (current.isNetworkConnectionRequired() && accent.isEmpty()))) {
+                    js("nativeDone", id, false, error); return;
+                }
+                available.add(current);
+            }
+            // 重试只用不同的本地语音，避免在后台切到联网引擎。
+            if (available.size()>1 && !available.get(1).isNetworkConnectionRequired()) {
+                alternate = () -> playVoice(available.get(1),text,rate,pitch,id);
+            }
+            playVoice(available.get(0),text,rate,pitch,id);
+        } catch (RuntimeException ex) { js("nativeDone", id, false, error); }
     }
+
+    private void playVoice(android.speech.tts.Voice v, String text, float rate, float pitch, String id) {
+        if (!id.equals(speaking)) return;
+        String request = id + "-" + (++attempt);
+        playing = request;
+        try {
+            if (v!=null && tts.setVoice(v)!=TextToSpeech.SUCCESS) { complete(request,false); return; }
+            voiceLocale = v==null ? "en" : v.getLocale().toLanguageTag();
+            tts.setSpeechRate(rate);
+            tts.setPitch(pitch);
+            if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, request)!=TextToSpeech.SUCCESS) complete(request,false);
+        } catch (RuntimeException ex) { complete(request,false); }
+    }
+
 
     // ---- 语音转文字：说话停顿后系统会结束一段，自动接着听 ----
     // Each callback belongs to one recognizer and one utterance.
@@ -334,8 +400,9 @@ public class Main extends Activity {
             }).start();
         }
         @JavascriptInterface public void ready() { ui.post(() -> { pageReady = true; receive(); }); }
-        @JavascriptInterface public void speak(String text, float rate, float pitch, String id) { ui.post(() -> { speaking = id; speakNow(text, rate, pitch, id, 0); }); }
-        @JavascriptInterface public void stopSpeak() { ui.post(() -> { speaking = ""; if (tts != null) tts.stop(); }); }
+        @JavascriptInterface public void setAccent(String value) { ui.post(() -> accent = value == null ? "" : value); }
+        @JavascriptInterface public void speak(String text, float rate, float pitch, String id) { ui.post(() -> { alternate = null; playing = ""; speaking = id; speakNow(text, rate, pitch, id, 0); }); }
+        @JavascriptInterface public void stopSpeak() { ui.post(() -> { speaking = ""; playing = ""; alternate = null; if (tts != null) tts.stop(); }); }
         @JavascriptInterface public boolean canListen() {
             return SpeechRecognizer.isRecognitionAvailable(Main.this) || Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(Main.this);
         }

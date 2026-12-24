@@ -11,6 +11,10 @@ A corgi, ten minutes and a little English. Built for Chinese-speaking learners o
 - **Your scenes.** Explore illustrated rooms, practise a role or ask GPT for an original scene. Send [the skill](skills/harry-scene/SKILL.md) and a theme, save the resulting JSON, and import it under 场景. Try [Snow in the Courtyard](examples/palace-snow.json).
 - **Local progress.** Optional private Wi-Fi pairing and JSON backups. Speech recognition and voice synthesis may use the system provider's online services. Practice estimates are informal, not official IELTS scores.
 
+## Dictionary and corrections
+
+Tap an underlined word or a crossed-out answer to compare meanings without leaving dictation. Open 单词 → 词典 to import licensed, unencrypted MDX 2.x text dictionaries (raw or zlib), TSV, TXT, CSV or JSON. The text format accepts a row such as `receptionist` followed by a tab and a definition. Imported dictionaries and error context stay on the device. Text uploads have a 32 MB limit per file. MDD media, LZO blocks and protected dictionaries are unsupported. English speech uses local voices by default. A preferred accent may use an online voice.
+
 ## Run on Windows
 
 Use Python 3.11–3.12, Node.js 22+ and Microsoft Edge. From the repository root:

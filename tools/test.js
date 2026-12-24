@@ -29,6 +29,75 @@ async function passRole(p,index) {
   },index);
 }
 const T = {
+  '词典与错词': async b=>{
+    const p=await page(b,true);
+    const sentence='She works as a receptionist at a dental clinic.';
+    const noise=['euec','IE','CHINA MACHINE PRESS','club.topsage.com','forum-63-1.html','mp','com'];
+    const flagged=await p.evaluate(async ({sentence,noise})=>{
+      const list=noise.map((w,i)=>({w,zh:['完美/更新版','[计] 中断启动','附赠光盘','','','上','[计] 计算机输出缩微胶片'][i]}));
+      list.push({w:'receptionist',zh:'接待员'});
+      await Host.kv.set('book:old',list);
+      await Host.kv.set('books',[{id:'old',name:'旧扫描词书',n:list.length}]);
+      const prog=await Host.kv.get('prog')||{set:{rate:1}};
+      prog.sents=[sentence];prog.set.book='old';await Host.kv.set('prog',prog);
+      const boxes=[[0,0,50,20,'机经词汇'],[60,0,180,22,'endofterm学期末'],[190,0,440,22,'assignment[esainmant]n.作业'],[0,30,55,50,'www.TopSage.com']];
+      const found=Parse.wordsFromBoxes(boxes);
+      return [list.filter(x=>Parse.suspect(x,true)).length,found.map(e=>[e.w,e.zh]),Parse.baseWord('receptionists')?.w];
+    },{sentence,noise});
+    const merged=await p.evaluate(()=>Parse.wordsFromBoxes([[0,0,410,40,'机geographical [d3i:agraefikladj地理学的'],[0,60,400,100,'机经advancedcourse高级课程'],[0,120,400,159,'机避boarding school 住宿学校']]).map(e=>[e.w,e.zh]));
+    ok('侧栏标签与正文粘连',JSON.stringify(merged)===JSON.stringify([['geographical','地理学的'],['advanced course','高级课程'],['boarding school','住宿学校']]),merged);
+    ok('七项噪声、同框释义、词形',JSON.stringify(flagged)===JSON.stringify([7,[['end of term','学期末'],['assignment','n. 作业']],'receptionist']),flagged);
+    await p.reload();await p.waitForSelector('.days'); if(await p.$('#dogLater')) await p.click('#dogLater');
+    await p.tab('words');await p.click('#see');await p.waitForSelector('#reviewBook');
+    ok('旧书隔离保留原始记录',(await p.tx('#reviewBook')).includes('7') && !(await p.tx('#ls')).includes('topsage') &&
+       await p.evaluate(async()=>(await Host.kv.get('book:old')).length===8));
+    await p.click('#ls [data-s]');await p.waitForSelector('#definition');await p.click('#closeDef');
+    await p.tab('words');await p.click('#dictionary');await p.waitForSelector('#loadDict');
+    const f=path.join(tmp,'my-dictionary.csv');
+    fs.writeFileSync(f,'word,translation,example\nreceptionist,"前台,接待人员",Ask the receptionist.\n');
+    await p.up('#loadDict',f);
+    await p.waitForFunction(()=>document.querySelector('#lexStatus')?.innerText.includes('已导入'),{timeout:4000});
+    await p.reload();await p.waitForSelector('.days');if(await p.$('#dogLater')) await p.click('#dogLater');
+    await p.tab('dict');await p.click('[data-l="9"]');await p.type('#in',sentence.replace('receptionist','reception'));
+    await p.click('#ok');await p.click('#out .miss');
+    await p.waitForFunction(()=>document.querySelector('#ownDefinition')?.innerText.includes('接待人员') && document.querySelector('#longDef')?.innerText.includes('secretary'),{timeout:5000});
+    ok('点正确用词查自带词典和导入词典', (await p.tx('#headword'))==='receptionist' && (await p.tx('#definition')).includes(sentence));
+    await p.click('.compare button');
+    ok('对照误写词', (await p.tx('#headword'))==='reception' && (await p.tx('#cnDef')).includes('招待会'));
+    await p.keyboard.press('Escape');await p.waitForSelector('#definition',{hidden:true});
+    await p.click('#out .extra');await p.evaluate(()=>window.appBack());
+    ok('关闭后原句、重试和得分保留',!!await p.$('#retry') && (await p.tx('.reward')).includes('0.1') && (await p.$eval('#in',x=>x.disabled)));
+    await p.tab('words');await p.click('#wrongBook');await p.waitForSelector('[data-wrong]');
+    await p.click('[data-wrong]');ok('错词本保留原句',(await p.tx('#definition')).includes(sentence));
+    ok('小屏查词不溢出',await p.evaluate(()=>{const d=document.querySelector('#definition');return d.scrollWidth<=d.clientWidth+1;}));
+    ok('查词无脚本错误',!p.errs.length,p.errs);
+  },
+  'MDX 本地查词': async b=>{
+    const p=await page(b), z=require('zlib'), concat=Buffer.concat, buf=s=>Buffer.from(s);
+    const num=(n,size=8)=>{const a=Buffer.alloc(size);a.writeUIntBE(n,size-4,4);return a;};
+    const block=raw=>concat([buf('\x02\0\0\0'),z.deflateSync(raw).subarray(-4),z.deflateSync(raw)]);
+    const d1=buf('@@@LINK=receptionist\n\0'),d2=buf('<div><script>alert(3)</script>诊所接待员<br>front desk</div>\x00');
+    const rec=concat([d1,d2]), r1=rec.subarray(0,d1.length+14),r2=rec.subarray(r1.length);
+    const label=w=>concat([buf('\0'),buf(String.fromCharCode(w.length)),buf(w+'\0')]);
+    const keys=concat([num(0),buf('clerk\0'),num(d1.length),buf('receptionist\0')]);
+    const info=concat([num(2),label('clerk'),label('receptionist'),num(block(keys).length),num(keys.length)]);
+    const head=Buffer.from('<Dictionary GeneratedByEngineVersion="2.0" Encoding="UTF-8" Encrypted="No"/>\0','utf16le');
+    const file=concat([num(head.length,4),head,num(0,4),num(1),num(2),num(info.length),num(block(info).length),num(block(keys).length),num(0,4),block(info),block(keys),
+      num(2),num(2),num(32),num(block(r1).length+block(r2).length),num(block(r1).length),num(r1.length),num(block(r2).length),num(r2.length),block(r1),block(r2)]);
+    const pathMdx=path.join(tmp,'sample.mdx');fs.writeFileSync(pathMdx,file);
+    await p.tab('words');await p.click('#dictionary');await p.waitForSelector('#loadDict');await p.up('#loadDict',pathMdx);
+    await p.waitForFunction(()=>document.querySelector('#lexStatus')?.innerText && !document.querySelector('#loadDict')?.disabled,{timeout:5000});
+    const result=await p.tx('#lexStatus');
+    fs.unlinkSync(pathMdx);
+    ok('MDX 压缩索引导入',result.includes('已导入 2'),result);
+    await p.reload();await p.waitForSelector('.days');
+    const data=await p.evaluate(async()=>{
+      const [e]=await Lexicon.list();if(!e) return '';
+      try {await Lexicon.install(new File(['bad'],e.name));} catch{}
+      return await Lexicon.lookup(e,'Clerk');
+    });
+    ok('MDX 跨块释义、别名、安全文本与导入失败保留旧词典',data==='诊所接待员\nfront desk',data);
+  },
   'Picture speaking estimate': async b => {
     const p=await page(b,true);
     const tabs=await p.$$eval('#nav button',els=>els.map(x=>x.dataset.tab));
@@ -269,6 +338,32 @@ const T = {
     await p.tab('calendar');await sl(600);await p.reload();await p.waitForSelector('.days');await p.tab('calendar');
     ok('calendar saved',!!await p.$(today+'.d3')&&!p.errs.length,p.errs);
     await p.close();
+  },
+  '朗读切换': async b=>{
+    const p=await page(b);
+    const r=await p.evaluate(async()=>{
+      const f=window.fetch, calls=[];
+      window.fetch=(url,opts)=>{
+        if(url!=='/dictation-audio') return f(url,opts);
+        calls.push(opts.body);
+        if(opts.body==='first') return new Promise((_,no)=>opts.signal.onabort=()=>no(Error('aborted')));
+        return f(url,opts);
+      };
+      const first=Host.speak('first');
+      const last=Host.speak('receptionist');
+      const status=await last; await first;
+      const again=await Host.speak('receptionist',{rate:.8});
+      return {status,again,calls};
+    });
+    ok('单词优先本机英语、快速切换、复用缓存',r.calls.join(',')==='first,receptionist' && r.status===r.again && !!r.status,r);
+    const a=await page(b,true);
+    const result=await a.evaluate(async()=>{
+      Native.speak=()=>{};
+      const pending=Host.speak('stale');Host.stop();await pending;
+      Native.speak=(t,r,q,id)=>nativeDone(id,true,'en-US');
+      return Host.speak('test',{accent:'en-GB'});
+    });
+    ok('手机取消无回调请求，回退口音有提示',result.includes('美式')&&result.includes('不可用'),result);
   },
   'Windows audio': async b => {
     const p = await page(b);

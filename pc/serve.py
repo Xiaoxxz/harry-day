@@ -13,27 +13,34 @@ URL = 'http://127.0.0.1:%d/' % PORT
 _ocr, _lock = None, threading.Lock()
 
 
-def english_audio(text):
+def english_audio(text, accent='', include_language=False):
     """Render plain text in memory using Windows SAPI."""
     import pythoncom
     pythoncom.CoInitialize()
     try:
-        return _render_wave(text)
+        audio, actual = _render_wave(text, accent)
+        return (audio, actual) if include_language else audio
     finally:
         pythoncom.CoUninitialize()
 
 
-def _render_wave(text):
+def _render_wave(text, accent):
     import wave
     from win32com.client import Dispatch
     voice = Dispatch('SAPI.SpVoice')
-    tokens = voice.GetVoices()
-    for item in tokens:
-        if int(item.GetAttribute('Language').split(';')[0], 16) & 1023 == 9:
-            voice.Voice = item
-            break
-    else:
+    preferred = 0x409 if accent == 'en-US' else 0x809
+    voices = []
+    for item in voice.GetVoices():
+        try:
+            lang = int(item.GetAttribute('Language').split(';')[0], 16)
+        except (ValueError, TypeError):
+            continue
+        if lang & 1023 == 9:
+            voices.append((lang, item))
+    if not voices:
         raise RuntimeError('No English SAPI voice')
+    lang, voice.Voice = min(voices, key=lambda x: (x[0] != preferred, x[0] not in (0x809, 0x409)))
+    actual = {0x809: 'en-GB', 0x409: 'en-US'}.get(lang, 'en')
     stream = Dispatch('SAPI.SpMemoryStream')
     stream.Format.Type = 22  # SAFT22kHz16BitMono
     voice.AllowAudioOutputFormatChangesOnNextSet = False
@@ -46,7 +53,7 @@ def _render_wave(text):
     with wave.open(out, 'wb') as wav:
         wav.setparams((1, 2, 22050, 0, 'NONE', ''))
         wav.writeframes(pcm)
-    return out.getvalue()
+    return out.getvalue(), actual
 
 
 def ocr(data):
@@ -109,10 +116,12 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def reply(self, body, kind='application/json; charset=utf-8', code=200):
+    def reply(self, body, kind='application/json; charset=utf-8', code=200, language=None):
         if not isinstance(body, bytes):
             body = body.encode('utf8')
         self.send_response(code)
+        if language:
+            self.send_header('X-Voice-Language', language)
         for k, v in (('Content-Type', kind), ('Content-Length', str(len(body))), ('Cache-Control', 'no-cache'),
                      ('X-Content-Type-Options', 'nosniff')):
             self.send_header(k, v)
@@ -169,7 +178,8 @@ class H(BaseHTTPRequestHandler):
                 text = body.decode('utf8').strip()
                 if not 0 < len(text) <= 1000:
                     return self.reply('Invalid sentence', code=400)
-                return self.reply(english_audio(text), 'audio/wav')
+                audio, actual = english_audio(text, self.headers.get('X-Accent'), True)
+                return self.reply(audio, 'audio/wav', language=actual)
             if self.path == '/ocr':
                 return self.reply(json.dumps(ocr(body), ensure_ascii=False))
             if self.path == '/backup':

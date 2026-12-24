@@ -7,79 +7,118 @@ const Host = (() => {
 
   /* 存储 */
   let db; const open = () => db ? Promise.resolve(db) : new Promise((ok, no) => { const r = indexedDB.open('ielts', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(db = r.result); r.onerror = () => no(r.error); });
-  const tx = async (mode, f) => { const d = await open(); return new Promise((ok, no) => { const t = d.transaction('kv', mode), r = f(t.objectStore('kv')); t.oncomplete = () => ok(r && r.result); t.onerror = () => no(t.error); }); };
-  const kv = { get: k => tx('readonly', s => s.get(k)), set: (k, v) => tx('readwrite', s => s.put(v, k)), del: k => tx('readwrite', s => s.delete(k)) };
+  const tx = async (mode, f) => { const d = await open(); return new Promise((ok, no) => { const t = d.transaction('kv', mode), r = f(t.objectStore('kv')); t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error || new Error('设备存储空间不足')); }); };
+  const kv = { batch: pairs => tx('readwrite', s => { try { for(const [k,v] of pairs) v===undefined ? s.delete(k) : s.put(v,k); } catch(e) { s.transaction.abort(); throw e; } }), get: k => tx('readonly', s => s.get(k)), set: (k, v) => tx('readwrite', s => s.put(v, k)), del: k => tx('readwrite', s => s.delete(k)) };
 
-  /* 朗读 */
-  let voices = [], token = 0; const loadV = () => { voices = speechSynthesis.getVoices().filter(v => /^en[-_]/i.test(v.lang)); };
-  if (!android && window.speechSynthesis) { loadV(); speechSynthesis.onvoiceschanged = loadV; }
-  const pickV = (local, who) => {
-    const s = voices.filter(v => !local && navigator.onLine || v.localService), rank = v => (/en[-_]GB/i.test(v.lang) ? 4 : /en[-_]US/i.test(v.lang) ? 2 : 0) + (/natural/i.test(v.name) ? 8 : 0) + (/Sonia|Ryan/.test(v.name) ? 1 : 0);
-    const sorted = s.slice().sort((a, b) => rank(b) - rank(a)); if (!who) return sorted[0];
-    return sorted.find(v => v !== sorted[0] && /Ryan|Thomas|Guy|David|George|Mark/.test(v.name)) || sorted[0];
-  };
-  /* o: rate 语速, local 只用本机语音, who 0/1 两种声音 */
-  let cancelAudio, lastSentence, lastWave;
-  async function playSentence(text, rate) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    cancelAudio = () => controller.abort();
+  /* 英语发音。默认使用本机语音，同一请求只允许一个播放器，取消时必须结束旧 Promise。 */
+  let token=0, cancelAudio, lastWave, lastKey, lastLocale;
+  function stop(){
+    ++token;
+    if(cancelAudio) {const cancel=cancelAudio;cancelAudio=null;cancel();}
+    if(android) N.stopSpeak();
+    else window.speechSynthesis?.cancel();
+  }
+  function status(lang,accent) {
+    const actual=lang==='en-GB'?'英式英语':lang==='en-US'?'美式英语':lang||'英语';
+    return (accent && accent!==lang ? '首选语音不可用，已用' : '')+actual;
+  }
+  const duration=(text,rate)=>Math.max(10000,5000+text.length*210/rate);
+  async function windowsAudio(text,rate,accent,my) {
+    const key=accent+'\n'+text;
+    if(key!==lastKey){
+      const abort=new AbortController(), timer=setTimeout(()=>abort.abort(),6000);
+      cancelAudio=()=>abort.abort();
+      try{
+        const res=await fetch('/dictation-audio',{method:'POST',headers:{'X-App':'1','X-Accent':accent},body:text,signal:abort.signal});
+        if(!res.ok) throw Error('Windows '+res.status);
+        const wave=await res.blob();
+        if(my!==token) return;
+        if(wave.size<=44) throw Error('空音频');
+        lastWave=wave; lastKey=key; lastLocale=res.headers.get('X-Voice-Language')||'';
+      }finally{clearTimeout(timer);}
+    }
+    const url=URL.createObjectURL(lastWave), audio=new Audio(url);
+    let timer;
+    try{
+      audio.playbackRate=rate;
+      audio.preservesPitch=true;
+      await new Promise((ok,no)=>{
+        cancelAudio=ok;
+        const fail=()=>no(Error('播放超时或音频不可用'));
+        timer=setTimeout(fail,4000);
+        audio.onplaying=()=>{clearTimeout(timer);timer=setTimeout(fail,duration(text,rate));};
+        audio.onended=ok;audio.onerror=fail;
+        audio.play().catch(no);
+      });
+      return status(lastLocale,accent);
+    }finally{
+      clearTimeout(timer);
+      audio.onplaying=audio.onended=audio.onerror=null;
+      audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url);
+    }
+  }
+  async function browserAudio(text,rate,v){
+    let timer;
     try {
-      if (text !== lastSentence) {
-        const response = await fetch('/dictation-audio', {
-          method: 'POST', headers: { 'X-App': '1' }, body: text, signal: controller.signal
-        });
-        if (!response.ok) throw new Error('SAPI ' + response.status);
-        const wave = await response.blob();
-        controller.signal.throwIfAborted();
-        lastWave = wave;
-        lastSentence = text;
-      }
-      clearTimeout(timer);
-      const url = URL.createObjectURL(lastWave);
-      const audio = new Audio(url);
+      await new Promise((ok,no)=>{
+        const u=new SpeechSynthesisUtterance(text);
+        u.voice=v;u.lang=v.lang;u.rate=rate;
+        cancelAudio=ok;
+        const fail=()=>{no(Error('朗读超时'));speechSynthesis.cancel();};
+        timer=setTimeout(fail,3500);
+        u.onstart=()=>{clearTimeout(timer);timer=setTimeout(fail,duration(text,rate));};
+        u.onend=ok;u.onerror=()=>no(Error('英语语音不可用'));
+        Host._u=u;speechSynthesis.speak(u);
+      });
+    }finally{clearTimeout(timer);}
+  }
+  async function speak(text,o={}) {
+    stop();
+    const my=token,rate=o.rate||1, accent=['en-GB','en-US'].includes(o.accent)?o.accent:'';
+    if(android){
+      N.setAccent?.(o.local ? '' : accent);
       try {
-        audio.playbackRate = rate;
-        await new Promise((resolve, reject) => {
-          cancelAudio = resolve;
-          audio.onended = resolve;
-          audio.onerror = () => reject(new Error('audio'));
-          audio.play().catch(reject);
+        const lang=await call(id=>{
+          let timer;
+          const settle=(ok,data)=>{clearTimeout(timer);window.nativeDone(id,ok,data);};
+          cancelAudio=()=>settle(true,'');
+          timer=setTimeout(()=>{settle(false,'英语朗读超时，请检查系统英文语音包');N.stopSpeak();},duration(text,rate)+6000);
+          const callbacks=wait[id];
+          wait[id]=callbacks.map(f=>data=>{clearTimeout(timer);f(data);});
+          try { N.speak(text,rate,o.who ? .92 : 1,id); } catch(e) { settle(false,e.message); }
         });
-      } finally {
-        audio.pause();
-        audio.removeAttribute('src');
-        audio.load();
-        URL.revokeObjectURL(url);
+        if(my===token) return status(lang,accent);
+      }finally{if(my===token) cancelAudio=null;}
+    }
+    const voices=()=> (window.speechSynthesis?.getVoices()||[]).filter(v=>/^en[-_]/i.test(v.lang) && (v.localService || (!o.local && !!accent && navigator.onLine)));
+    const locale=v=>v.lang.replace('_','-');
+    const chosen=accent||'en-GB';
+    const rank=v=>(locale(v)===chosen?100:0)+(v.localService?20:0)+(/natural/i.test(v.name)?6:0)+(o.who && /Ryan|Thomas|Guy|David|George|Mark/.test(v.name)?8:0);
+    const candidates=()=>voices().sort((a,b)=>rank(b)-rank(a));
+    const tried=new Set();
+    async function browser(v) {
+      tried.add(v.voiceURI||v.name);
+      await browserAudio(text,rate,v);
+      return status(locale(v),accent);
+    }
+    try{
+      if(accent && !voices().length) await new Promise(ok=>setTimeout(ok,350));
+      if(my!==token) return;
+      const best=candidates()[0];
+      if(best && (accent && locale(best)===accent || o.who && best.localService)){
+        try{return await browser(best);}catch(e){if(my!==token)return;}
       }
-    } finally {
-      clearTimeout(timer);
-    }
+      if(pc){
+        try{return await windowsAudio(text,rate,accent,my);}catch(e){if(my!==token)return;}
+      }
+      if(!voices().length) await new Promise(ok=>setTimeout(ok,450));
+      if(my!==token) return;
+      for(const v of candidates().filter(v=>!tried.has(v.voiceURI||v.name)).slice(0,2)){
+        try{return await browser(v);}catch(e){if(my!==token)return;}
+      }
+      throw Error('没有可用的英语语音，请在系统中安装英语语音包后重试');
+    }finally{if(my===token) cancelAudio=null;}
   }
-  async function speak(text, o = {}) {
-    stop(); const my = ++token, rate = o.rate || 1;
-    if (android) return call(id => N.speak(text, rate, o.who ? 0.78 : 1, id));
-    if (o.dictation && pc) {
-      try { await playSentence(text, rate); return; }
-      catch (error) {
-        if (my !== token) return;
-        console.warn('Windows dictation audio unavailable', error);
-      } finally { if (my === token) cancelAudio = null; }
-    }
-    if (!window.speechSynthesis) throw new Error('这个浏览器不能朗读');
-    if (!voices.length) { loadV(); if (!voices.length) await new Promise(r => setTimeout(r, 400)); loadV(); }
-    if (my !== token) return;
-    const once = local => new Promise((ok, no) => {
-      const u = new SpeechSynthesisUtterance(text), v = pickV(local, o.who); let begun = false;
-      if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-GB';
-      u.rate = rate; if (o.who && !(v && /Ryan|Thomas|Guy|David|George|Mark/.test(v.name))) u.pitch = 0.7;
-      u.onstart = () => { begun = true; }; u.onend = () => ok(); u.onerror = e => /cancel|interrupt/.test(e.error) ? ok() : no(new Error(e.error));
-      speechSynthesis.speak(u); Host._u = u;
-      if (!local) setTimeout(() => { if (!begun && my === token) { no(new Error('timeout')); speechSynthesis.cancel(); } }, 3500);
-    });
-    try { await once(!!o.local); } catch (e) { if (my !== token) return; if (o.local || !voices.some(v => v.localService)) throw new Error('朗读没成功：' + e.message); await once(true); }
-  }
-  function stop() { token++; if (cancelAudio) { cancelAudio(); cancelAudio = null; } if (android) N.stopSpeak(); else if (window.speechSynthesis) speechSynthesis.cancel(); }
 
   /* 语音转文字：on(已定文字, 未定文字)；结束或出错调 end(错误说明) */
   let rec = null;
