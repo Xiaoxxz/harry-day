@@ -1,6 +1,34 @@
 /* 个人词典按设备保存，与学习进度和 Wi-Fi 同步包分开。 */
 const Lexicon = (() => {
   const clean = w => String(w||'').replace(/[’‘]/g,"'").trim().toLowerCase();
+  // 构建时按词头分成 64 份。冷启动不解压词典，查词时只缓存最近三块。
+  const blocks=new Map();
+  async function openEntry(w) {
+    let n=0;
+    for(const c of w) n=(n*31+c.codePointAt(0))%64;
+    let pending=blocks.get(n);
+    if(!pending){
+      pending=fetch('data/wordnet/'+String(n).padStart(2,'0')+'.bin').then(async res=>{
+        if(!res.ok) throw Error('词典文件读取失败');
+        const bytes=fflate.gunzipSync(new Uint8Array(await res.arrayBuffer()));
+        return JSON.parse(new TextDecoder().decode(bytes));
+      }).catch(e=>{if(blocks.get(n)===pending) blocks.delete(n);throw e;});
+      if(blocks.size>=3) blocks.delete(blocks.keys().next().value);
+      blocks.set(n,pending);
+    }
+    const items=await pending;
+    return Object.prototype.hasOwnProperty.call(items,w) ? items[w] : null;
+  }
+  async function wordnet(word,base) {
+    const w=clean(word).replace(/\s+/g,' ');
+    if(!w) return null;
+    const direct=await openEntry(w);
+    if(direct?.s) return {...direct,w};
+    const lemma=direct?.base || clean(base);
+    if(!lemma || lemma===w) return null;
+    const entry=await openEntry(lemma);
+    return entry?.s ? {...entry,w:lemma} : null;
+  }
   let extra;
   const cached = new Map();
   async function details(w) {
@@ -83,5 +111,5 @@ const Lexicon = (() => {
     const get=k=>entry.mdx ? Mdx.lookup(source.file,source.meta,k) : source.get(clean(k));
     return await get(w) || (lemma && clean(lemma)!==clean(w) ? await get(lemma) : '');
   }
-  return {details,list,install,remove,lookup};
+  return {details,wordnet,list,install,remove,lookup};
 })();

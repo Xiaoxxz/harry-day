@@ -13,6 +13,8 @@ A corgi, ten minutes and a little English. Built for Chinese-speaking learners o
 
 ## Dictionary and corrections
 
+Offline lookup includes [Open English Wordnet 2026+](https://en-word.net/downloads), [Chinese Open Wordnet 1.1](https://github.com/bond-lab/cow/releases/tag/v1.1) and ECDICT. The dictionary groups meanings, synonyms and available examples. Pronunciations include regional variants when provided. The Oxford core-word label comes from ECDICT. See [data credits and licenses](www/data/wordnet/NOTICE.txt).
+
 Tap an underlined word or a crossed-out answer to compare meanings without leaving dictation. Open 单词 → 词典 to import licensed, unencrypted MDX 2.x text dictionaries (raw or zlib), TSV, TXT, CSV or JSON. The text format accepts a row such as `receptionist` followed by a tab and a definition. Imported dictionaries and error context stay on the device. Text uploads have a 32 MB limit per file. MDD media, LZO blocks and protected dictionaries are unsupported. English speech uses local voices by default. A preferred accent may use an online voice.
 
 ## Run on Windows

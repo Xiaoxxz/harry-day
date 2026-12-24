@@ -539,6 +539,35 @@ async function remember(w,info={}) {
 function wordLink(w,cls='') {
   return '<button type="button" class="define '+cls+'" data-define="'+esc(w)+'" aria-label="查词 '+esc(w)+'">'+esc(w)+'</button>';
 }
+// 新词典单独按需读取；用户词典仍放在最前。所有释义和例句均作为文本显示。
+function wordnetHtml(entry,original) {
+  const pos={n:'名词',v:'动词',a:'形容词',s:'形容词',r:'副词'};
+  const rows=entry.s.map(([tag,en,zh,syn,example],i)=>
+    '<li><span class="senseTag">'+(i+1)+' · '+esc(pos[tag]||tag)+'</span>'+
+    (zh ? ' '+esc(zh) : '')+'<div lang="en">'+esc(en)+'</div>'+
+    (example ? '<p class="senseExample" lang="en">'+esc(example)+'</p>' : '')+
+    (syn?.length ? '<div class="sub">近义词　'+syn.map(w=>wordLink(w)).join('　')+'</div>' : '')+'</li>');
+  const list=a=>'<ol class="senses">'+a.join('')+'</ol>';
+  return '<h3>Open English Wordnet'+(entry.w!==key(original)?' · '+esc(entry.w):'')+'</h3>'+
+    list(rows.slice(0,2))+(rows.length>2 ? '<details><summary>展开其余 '+(rows.length-2)+' 个义项</summary>'+list(rows.slice(2))+'</details>' : '');
+}
+function fillWordnet(entry,w,dialog) {
+  const p=entry.p;
+  if(p && entry.w===key(w)) {
+    const labels=[], seen=new Set();
+    for(const [dialect,label] of [['GB','英 '],['US','美 '],['ipa','']]) {
+      for(const value of p[dialect]||[]) {
+        if(dialect==='ipa' && seen.has(value)) continue;
+        seen.add(value); labels.push(label+'/'+value+'/');
+      }
+    }
+    if(labels.length) $('#wordIpa',dialog).textContent=labels.join('　');
+  }
+  if(entry.core) $('#coreLabel',dialog).hidden=false;
+  const box=$('#longDef',dialog);
+  box.insertAdjacentHTML('beforeend',wordnetHtml(entry,w));
+  box.querySelectorAll('[data-define]').forEach(x=>x.onclick=()=>showDefinition(x.dataset.define));
+}
 function showDefinition(word,context={}) {
   const w=String(word||'').trim(); if(!w) return;
   let dialog=$('#definition');
@@ -558,11 +587,11 @@ function showDefinition(word,context={}) {
   const s=context.s;
   dialog.innerHTML='<header class="row sp"><b>查词</b><button type="button" id="closeDef" autofocus>关闭</button></header>'+
     '<div class="defBody"><div class="row"><strong class="en" id="headword" lang="en">'+esc(w)+'</strong><button class="pri" id="pronounce">听发音</button></div>'+
-    '<div class="sub" id="pronStatus"></div><p class="ph">'+esc(phonetic)+'</p>'+
+    '<div class="sub" id="pronStatus"></div><p id="wordIpa" class="ph">'+esc(phonetic)+'</p>'+
     (key(base)!==key(w) ? '<p>原形　'+wordLink(base)+'</p>' : '')+
     (other?'<p class="compare">'+(w===pair[0]?'正确用词':'你写的是')+'　'+wordLink(other)+'</p>':'')+
     '<div id="ownDefinition"></div><section id="defaultDefinition">'+
-    (meaning?'<h3>内置词典 · ECDICT</h3><div id="cnDef">'+esc(meaning).replace(/；/g,'<br>')+'</div>':'')+
+    '<h3 id="cnHead" '+(meaning?'':'hidden')+'>英汉释义 · ECDICT<span id="coreLabel" hidden>牛津核心词</span></h3><div id="cnDef">'+esc(meaning).replace(/；/g,'<br>')+'</div>'+
     hint+(context.syn?'<p>相关词　'+esc(context.syn)+'</p>':'')+'<div id="longDef"></div></section>'+
     (s ? '<section><h3>练习原句</h3><div class="en">'+esc(s)+'</div><p class="sub">'+esc(TRANSLATIONS[s]||'')+'</p><button id="speakExample">重听原句</button></section>' : '')+
     '<form class="row" id="lookAgain"><input type="text" class="grow" placeholder="查另一个词" aria-label="查另一个词" maxlength="120" required><button>查词</button></form></div>';
@@ -576,11 +605,24 @@ function showDefinition(word,context={}) {
   $('#lookAgain').onsubmit=e=>{e.preventDefault();showDefinition($('input',e.currentTarget).value);};
   dialog.querySelectorAll('[data-define]').forEach(x=>x.onclick=()=>showDefinition(x.dataset.define,x.dataset.define===other?context:{s}));
   const own=$('#ownDefinition'), ext=$('#longDef'), cn=$('#cnDef');
-  Lexicon.details(base).then(([en,forms,full])=>{
-    if(full && cn && key(base)===key(w)) cn.innerHTML=esc(full).replace(/；/g,'<br>');
-    if(forms) ext.innerHTML+='<p class="sub">'+esc(forms)+'</p>';
-    if(en) ext.innerHTML+='<h3>英文释义'+(key(base)!==key(w)?' · '+esc(base):'')+'</h3><div lang="en">'+esc(en).split('  |  ').join('<br>')+'</div>';
-  });
+  const builtin=(async()=>{
+    let failed=false;
+    const [wn,[en,forms,full]]=await Promise.all([
+      Lexicon.wordnet(w,base).catch(()=>{failed=true;return null;}),
+      Lexicon.details(base)
+    ]);
+    if(!ext.isConnected) return false;
+    const chinese=(key(base)===key(w) && full) || meaning || wn?.z || (wn && Parse.look(wn.w)?.zh);
+    if(chinese) {
+      $('#cnHead',dialog).hidden=false;
+      cn.innerHTML=esc(chinese).replace(/；/g,'<br>');
+    }
+    if(forms) ext.innerHTML='<p class="sub">'+esc(forms)+'</p>';
+    if(wn) fillWordnet(wn,w,dialog);
+    else if(en) ext.innerHTML+='<h3>英文释义'+(key(base)!==key(w)?' · '+esc(base):'')+'</h3><div lang="en">'+esc(en).split('  |  ').join('<br>')+'</div>';
+    if(failed) ext.insertAdjacentHTML('beforeend','<p class="sub">开源词典暂时无法读取，请重新查词。</p>');
+    return !!(chinese || wn || en || failed);
+  })();
   (async()=>{
     for(const entry of await Lexicon.list()) {
       if(!own.isConnected) return;
@@ -589,18 +631,33 @@ function showDefinition(word,context={}) {
         if(text) own.insertAdjacentHTML('beforeend','<section><h3>'+esc(entry.name)+'</h3><div class="definitionText">'+esc(text)+'</div></section>');
       }catch(e){own.insertAdjacentHTML('beforeend','<p class="sub">'+esc(entry.name)+' · '+esc(e.message)+'</p>');}
     }
-    if(!own.children.length && !meaning && !hint) own.textContent='没有查到这个写法。可点正确用词，或在「单词 → 词典」导入词典。';
+    const found=await builtin;
+    if(own.isConnected && !own.children.length && !found && !hint) own.textContent='没有查到这个写法。可点正确用词，或在「单词 → 词典」导入词典。';
   })().catch(e=>own.textContent=e.message);
 }
 async function dictionaries() {
   const source=await Lexicon.list();
   deep(backBtn+'<h1>词典</h1><form class="row" id="searchWord"><input type="text" class="grow" maxlength="120" required placeholder="输入英文单词或短语" aria-label="查英文"><button class="pri">查词</button></form>'+
     '<h2>我的词典</h2><ul class="list card">'+source.map((e,i)=>'<li class="row"><span class="grow">'+esc(e.name)+' · '+e.n+' 条</span><button data-uninstall="'+i+'">移除</button></li>').join('')+
-    '<li>内置英汉词典 · ECDICT</li></ul><button class="pri" id="loadDict">导入词典</button><p id="lexStatus" role="status"></p>'+
-    '<div class="card"><b>牛津等授权词典</b><p>支持未加密的 MDX 2.x（原始或 zlib 压缩），按词条读取文字释义和例句。无需选择 MDD。暂不支持加密文件、配套音频和应用专用数据。</p>'+
+    '<li><b>Open English Wordnet 2026+</b><div class="sub" id="openWordCount">已内置 · 离线可查</div></li><li>Chinese Open Wordnet 1.1 · 中文义项</li><li>ECDICT · 中英释义和牛津核心词标记</li></ul><button class="pri" id="loadDict">导入词典</button><p id="lexStatus" role="status"></p>'+
+    '<details id="openLicense"><summary>内置词典来源与许可</summary><p class="sub">例句、近义词与音标按词典收录情况显示。牛津核心词标记来自 ECDICT 的词表字段，不含牛津出版的词典正文。</p><pre>正在读取…</pre></details>'+
+    '<div class="card"><b>导入自己的词典</b><p>支持未加密的 MDX 2.x（原始或 zlib 压缩），按词条读取文字释义和例句。无需选择 MDD。暂不支持加密文件、配套音频和应用专用数据。</p>'+
     '<b>自制词典</b><p>支持 TSV、CSV、TXT 或 JSON。每行用制表符分隔英文和释义。可用 word、translation、phonetic、example 作表头。</p>'+
     '<p class="sub">优先显示导入的释义。同名文件重新导入会替换旧版。词典仅保存在本机，不随进度同步。</p></div>');
   bindBack();
+  const stats=$('#openWordCount'), notice=$('#openLicense');
+  fetch('data/wordnet/catalog.json').then(r=>r.json()).then(data=>{
+    stats.textContent=data.headwords.toLocaleString('zh-CN')+' 个词条 · '+data.senses.toLocaleString('zh-CN')+' 个义项';
+  }).catch(()=>{stats.textContent='暂时无法读取词典信息';});
+  notice.ontoggle=async()=>{
+    const body=$('pre',notice);
+    if(!notice.open || body.dataset.loaded) return;
+    try{
+      const response=await fetch('data/wordnet/NOTICE.txt');
+      if(!response.ok) throw Error();
+      body.textContent=await response.text();body.dataset.loaded='1';
+    }catch{body.textContent='无法读取本地许可文件';}
+  };
   $('#searchWord').onsubmit=e=>{e.preventDefault();showDefinition($('input',e.currentTarget).value);};
   $('#loadDict').onclick=()=>pickFile('.mdx,.csv,.tsv,.txt,.json', async files=>{
     const status=$('#lexStatus'), button=$('#loadDict'); button.disabled=true;

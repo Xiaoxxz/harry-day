@@ -29,9 +29,11 @@
 
 ### 点错词查释义
 
+已内置 [Open English Wordnet 2026+](https://en-word.net/downloads)、[Chinese Open Wordnet 1.1](https://github.com/bond-lab/cow/releases/tag/v1.1) 和 ECDICT。离线可查约 15.25 万个不重复的词条。点近义词继续查，展开可看更多义项。例句和分地区音标按实际收录显示。牛津核心词标记取自 ECDICT，不含牛津词典正文。
+
 听写核对后点下划线查正确用词，点删除线查自己的写法。可对照词义、听发音、重听例句，再回到原题。也可以从「单词 → 错词本」复习。已导入的 PDF 词书可在「浏览词表」中核对被过滤的条目。
 
-「单词 → 词典 · 导入词典」支持有权使用的未加密 MDX 2.x 文字词典（原始或 zlib 压缩），以及 TSV、CSV、TXT 和 JSON。CSV 可用 `word,translation,phonetic,example` 作为第一行。每份文本词典最多 32 MB。暂不支持加密、LZO、MDD 和专有应用数据。词典与错句上下文仅保存在当前设备，需两端各自导入。内置 [ECDICT](https://github.com/skywind3000/ECDICT) 的扩展数据可用 `python tools/build_meanings.py ecdict.csv` 重建。
+「单词 → 词典 · 导入词典」支持有权使用的未加密 MDX 2.x 文字词典（原始或 zlib 压缩），以及 TSV、CSV、TXT 和 JSON。CSV 可用 `word,translation,phonetic,example` 作为第一行。每份文本词典最多 32 MB。暂不支持加密、LZO、MDD 和专有应用数据。自行添加的词典和错句上下文仅保存在当前设备。内置数据不用手动导入。内置 [ECDICT](https://github.com/skywind3000/ECDICT) 的扩展数据可用 `python tools/build_meanings.py ecdict.csv` 重建。
 
 「今天 → 设置与进度」默认优先本机英语，切换英式或美式优先后可试听实际口音。指定口音可能使用联网语音。
 

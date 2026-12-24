@@ -116,3 +116,15 @@ button.define:focus-visible,button.define:hover{background:var(--soft)}
 #lookAgain input,#searchWord input{min-width:100px;flex:1}
 #reviewBook,[data-check],#wrongList .grow{overflow-wrap:anywhere}
 li[hidden]{display:none!important}
+
+/* 开源词典的义项和例句 */
+#definition .senses{padding:0;margin:0;list-style:none}
+#definition .senses li{margin:0 0 14px;padding:0}
+#definition .senses li+li{border-top:1px solid var(--line);padding-top:12px}
+#definition .senses [lang=en]{line-height:1.55;margin-top:5px}
+#definition .senseExample{border-left:3px solid var(--soft);padding-left:12px;color:var(--sub)}
+.senseTag,#coreLabel{display:inline-block;font-size:13px;font-weight:600;background:var(--soft);border-radius:6px;color:var(--ink);padding:2px 7px;margin:2px 4px 2px 0}
+#coreLabel{background:var(--bg);margin-left:8px}
+#coreLabel[hidden],#cnHead[hidden]{display:none}
+#definition summary,#openLicense summary{cursor:pointer;min-height:44px;line-height:1.6;padding:10px 0}
+#openLicense pre{max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}

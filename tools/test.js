@@ -29,6 +29,78 @@ async function passRole(p,index) {
   },index);
 }
 const T = {
+  '内置开源词典': async b=>{
+    const folder=path.join(WWW,'data','wordnet'), zip=require('zlib');
+    const stats=JSON.parse(fs.readFileSync(path.join(folder,'catalog.json'),'utf8'));
+    let words=0,senses=0,examples=0,translated=0,misplaced=0;
+    for(let i=0;i<64;i++){
+      const rows=JSON.parse(zip.gunzipSync(fs.readFileSync(path.join(folder,String(i).padStart(2,'0')+'.bin'))));
+      for(const [w,item] of Object.entries(rows)){
+        let slot=0;
+        for(const c of w) slot=(slot*31+c.codePointAt(0))%64;
+        if(slot!==i) misplaced++;
+        if(item.base) continue;
+        words++;senses+=item.s.length;
+        for(const [,en,zh,,example] of item.s){
+          if(!en) throw Error('Empty definition '+w);
+          if(zh) translated++;
+          if(example) examples++;
+        }
+      }
+    }
+    ok('离线词典分块及计数',!misplaced && words>150000 && words===stats.headwords && senses===stats.senses &&
+       examples===stats.examples && stats.translated===translated,{words,senses,examples,translated,misplaced});
+    const p=await page(b,true);
+    await p.evaluate(()=>{
+      const old=window.fetch;
+      window.wordRequests=[];
+      window.fetch=(url,options)=>{
+        const local=new URL(url,location.href);
+        if(local.origin!==location.origin) throw Error('External lookup');
+        if(local.pathname.includes('/wordnet/')) wordRequests.push(local.pathname);
+        return old(url,options);
+      };
+    });
+    await p.tab('words');await p.click('#dictionary');await p.waitForSelector('#openWordCount');
+    await p.waitForFunction(()=>document.querySelector('#openWordCount').textContent.includes('义项'),{timeout:5000});
+    await p.click('#openLicense summary');
+    await p.waitForFunction(()=>document.querySelector('#openLicense pre').innerText.includes('Princeton'),{timeout:5000});
+    ok('已内置且有许可，无需手工导入', (await p.tx('main')).includes('Open English Wordnet') &&
+      (await p.tx('#openLicense pre')).includes('Chinese Open WordNet') && !await p.evaluate(()=>wordRequests.some(s=>s.endsWith('.bin'))));
+    await p.click('#openLicense summary');
+    await p.type('#searchWord input','receptionist');await p.click('#searchWord button');
+    await p.waitForSelector('#longDef .senses');
+    ok('查接待员的中文、英文及音标',(await p.tx('#cnDef')).includes('接待员') && (await p.tx('#longDef')).includes('receive visitors') &&
+      (await p.tx('#wordIpa')).includes('sɛp') && await p.evaluate(()=>wordRequests.filter(s=>s.endsWith('.bin')).length===1));
+    async function lookup(word){
+      await p.evaluate(word=>{
+        const f=document.querySelector('#lookAgain');
+        f.querySelector('input').value=word;f.querySelector('button').click();
+      },word);
+      await p.waitForSelector('#longDef .senses',{timeout:5000});
+    }
+    await lookup('schedule');
+    ok('分列英美音标和核心词标记',/英 .*美 /.test(await p.tx('#wordIpa')) && await p.$eval('#coreLabel',e=>!e.hidden));
+    await lookup('bank');
+    const documentText=await p.tx('#longDef');
+    ok('区分河岸、银行两种词义，例句对应本词', ['银行','岸','bank'].every(x=>documentText.includes(x)) &&
+       !!await p.$('#longDef .senseExample') && !!await p.$('#longDef details'));
+    await lookup('train station');
+    ok('短语和近义词可查',(await p.tx('#longDef')).includes('火车站') && !(await p.tx('#definition')).includes('没有查到'));
+    await p.click('#longDef [data-define="railway station"]');
+    await p.waitForSelector('#longDef .senses');
+    ok('点近义词切换词条',await p.tx('#headword')==='railway station');
+    await lookup('read');ok('保留多个音标',(await p.tx('#wordIpa')).split('/').length>=5);
+    await lookup('geese');ok('不规则复数能找到原形', (await p.tx('#longDef')).includes('goose'));
+    await lookup('book');ok('普通名词排在同名专名之前', (await p.tx('#longDef .senses li')).includes('书籍'));
+    await p.evaluate(()=>{for(const word of ['wrong','receive','reception']){
+      const f=document.querySelector('#lookAgain');f.querySelector('input').value=word;f.querySelector('button').click();
+    }});
+    await p.waitForSelector('#longDef .senses');await sl(250);
+    ok('快速切换保持最后一个词，界面无溢出',await p.tx('#headword')==='reception' &&
+       (await p.tx('#longDef')).includes('招待会') && await p.$eval('#definition',el=>el.scrollWidth<=el.clientWidth+1));
+    ok('词典页面无报错',!p.errs.length,p.errs);
+  },
   '词典与错词': async b=>{
     const p=await page(b,true);
     const sentence='She works as a receptionist at a dental clinic.';
