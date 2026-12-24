@@ -53,11 +53,38 @@ const HEAD = new Set(['english', 'word', 'words', 'word list', 'wordlist', 'voca
 const WEB = /(?:\b(?:https?|www)\s*[:.]|[a-z0-9-]\s*\.\s*(?:com|org|net|cn|edu|gov|html?|pdf)\b|[\w.-]+@[\w.-]+\.[a-z]+|forum[-\d]+|topsage)/i;
 const META = /(?:出版社|出版有限公司|编著|附赠光盘|更新版|第\s*\d+\s*版|下载地址|版权所有|大家论坛|^\s*(?:tips?\s*[:：]|isbn\b|copyright\b)|\b(?:university|machine|publishing|academic)\s+press\b|[.·…]{5,})/i;
 const SHORT = /^(?:uk|us|it|tv|cd|pc|id|cv|hr|pr|ad|pm|am|ai|eu|un|ok|hi|go|up|no|so|we|me|my|or|do|at|be|to|on|in|by|an|of|as|he|is|if|ox|ma|ba|dr|mr|ms|ex|vs)$/i;
-const rejectLine = line => WEB.test(line) || META.test(line);
+// 书前编目常把作者、主题和分类号标成 II. ①…②… III. ①… IV. H…。
+// 编号本身可能命中词典。先看版面和编目特征，再做英汉配对。
+const CATALOG = /图书在版编目|中国版本图书馆|C[I1l]P[)）]?数据(?:核字)?|标准书号|ISBN(?:-1[03])?[-:：]?\d{3}|印张[·•]?\d+千字/i;
+const INDEX_ROW = /(?:[②-⑳][\u3400-\u9fff]{1,5}[.。、．]*[Ⅰ-ⅫIVX]{1,5}[.。、．]*(?:[①-⑳]|$)|(?:^|[^A-Za-z])(?:Ⅳ|IV)[.．、:]?[A-Z]\d{2,})/i;
+const rejectLine = line => {
+  const compact = line.replace(/\s+/g,'');
+  return WEB.test(line) || META.test(line) || CATALOG.test(compact) || INDEX_ROW.test(compact);
+};
+function publicationPage(boxes) {
+  const text = boxes.map(b=>b[4]).join('').replace(/\s+/g,'');
+  const publisher = /出版社|出版有限公司|(?:MACHINE|UNIVERSITY|ACADEMIC)PRESS/i.test(text);
+  const title = publisher && /编著|主编|附赠光盘|第\d+版|版权/.test(text);
+  const imprint = CATALOG.test(text) && (publisher || /核字|责任编辑|图书在版编目|C[I1l]P[)）]?数据/i.test(text));
+  if (!title && !imprint) return false;
+  // 保留合并扫描时另一页的词条，交给逐行规则处理。
+  return !boxes.some(b=>!rejectLine(b[4]) && /^[\s\d.、)）]*[A-Za-z]{2,}[^。！？\n]{0,42}[\u3400-\u9fff]/.test(b[4]));
+}
+function publicationEntry(w, meaning, scan) {
+  const zh = meaning.replace(/\s+/g,'');
+  if (CATALOG.test(zh) || INDEX_ROW.test(w) || INDEX_ROW.test(zh)) return true;
+  if (scan && /[”」』]$/.test(zh) && /[，。！？]/.test(zh) && zh.length>=16) return true;
+  // 单独的卷页编号、OCR 拆开的作者序号。旧词书可能没有 scan 标志。
+  if (!/^[IVXivxⅠ-Ⅻⅰ-ⅻ.．\s]+$/.test(w)) return false;
+  const marker = w.normalize('NFKC').replace(/[.．\s]/g,'').toUpperCase();
+  if (!/^[IVX]{2,7}$/.test(marker)) return false;
+  if (/[\u3400-\u9fff][.、．]?[②-⑳]/.test(zh) || /(?:[一—–-][\u3400-\u9fff]{1,8}){2}|自学参考资料/.test(zh)) return true;
+  return scan && (!zh || zh === (look(w)?.zh || '').replace(/\s+/g,''));
+}
 function suspect(e, scan = false) {
-  const w = String(e.w || '').trim(), meaning = e.zh || '';
+  const w = String(e.w || '').trim(), meaning = String(e.zh || '');
   if (e.verified) return false;
-  if (!w || rejectLine(w) || META.test(meaning) || WEB.test(e.syn || '') ||
+  if (!w || rejectLine(w) || publicationEntry(w,meaning,scan) || META.test(meaning) || WEB.test(e.syn || '') ||
       /^(?:com|www|http[s]?|html?|e-?mail\s*:|telts|ielts|mp|ie|cn|org|net|pdf|tips?)$/i.test(w) ||
       /^(?:机(?:[经超].?汇?|.汇|避)?|注释|大家网|词汇|基础版|提高版|进阶版)$/.test(meaning) ||
       /[<>{}\[\]@_\\=]|[a-z]\d+[a-z]|\.[a-z]{3}/i.test(w)) return true;
@@ -120,7 +147,8 @@ function fromLine(line) {
     .replace(/[（(]\s*Q[^）)]*[）)]?/g, ' ').replace(new RegExp('([A-Za-z\\s])[（(][^（()）]*[' + C + '][^（()）]*[）)]', 'g'), '$1 ');
   let phon = ''; const m = PHON.exec(line); if (m) { phon = m[0]; line = line.replace(phon, ' '); }
   const zhFirst = new RegExp('^[^A-Za-z' + C + ']*[' + C + ']').test(line);      // “入口 entrance / access”
-  const runs = line.match(new RegExp('[' + C + '][^A-Za-z\\n]*|[^' + C + '\\n]+', 'g')) || [], out = [];
+  // 括号内的注意事项或同义词属于中文释义，不能在第一个英文字母前断开。
+  const runs = line.match(new RegExp('[' + C + '](?:[（(](?:注意|[=＝])[^()（）\\n]{1,48}[）)]|[^A-Za-z\\n])*|[^' + C + '\\n]+', 'g')) || [], out = [];
   runs.forEach((r, i) => {
     if (hasZh(r[0]) || !(hasEn(r) || POS_ONLY.test(r))) return;
     let zh = runs[i + 1] || '';
@@ -170,6 +198,7 @@ function rowsOf(boxes) {
 }
 /* 图片词表：同一行里英中相邻；整行只有英文时到正下方找中文 */
 function wordsFromBoxes(boxes, keepReview=false) {
+  if (publicationPage(boxes)) return [];
   const out = [], used = new Set();
   const clean = boxes.filter(b => !rejectLine(b[4]) &&
     !/^(?:机(?:[经超].?汇?|..汇|避)?|注释|复数|大家网|.*场景词汇|.*听力词汇|.*重要词汇|.*主题词汇)$/.test(b[4].trim()));
@@ -395,6 +424,7 @@ async function readBook(name, u8, step) {
     else if (kind === 'text') all.push(...fromLines(x.split('\n')));
     else if (kind === 'ocr') all.push(...wordsFromBoxes(x,true));
     else {
+      if (publicationPage(x.boxes)) return;
       const g = gridRows(x.boxes, x.lines);
       if (g) g.rows.forEach(r => all.push(...fromRow(r)));
       if (!g) all.push(...fromLines(boxLines(x.boxes)));
@@ -405,7 +435,11 @@ async function readBook(name, u8, step) {
 }
 function dedupe(all) {
   const seen = new Map();
-  for (const e of all) { const k = e.w.toLowerCase(), o = seen.get(k); if (!o) seen.set(k, e); else if (!o.zh) o.zh = e.zh; }
+  for (const e of all) {
+    const k = e.w.toLowerCase(), o = seen.get(k);
+    if (!o || (!o.verified && (e.verified || (o.scan && suspect(o,true) && !suspect(e,true))))) seen.set(k, e);
+    else if (!o.zh && !o.verified && !suspect(e,!!e.scan)) o.zh=e.zh;
+  }
   return Array.from(seen.values());
 }
 async function readText(name, u8, step) {

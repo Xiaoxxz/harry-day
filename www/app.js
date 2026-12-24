@@ -182,12 +182,19 @@ const bump = (k, n = 1) => { const t = today(); t[k] = (t[k] || 0) + n; save(); 
 const color = () => Object.values(P.days[day()] || {}).map(x => x.color).find(Boolean) || '';
 const key = w => w.toLowerCase();
 
-async function book(id) {
+// 旧扫描有时会在括号里的英文字母前断开。展示时只去掉残缺的尾巴。
+function studyEntry(e) {
+  if (e.verified || typeof e.zh !== 'string') return e;
+  const zh=e.zh.replace(/([\u3400-\u9fff])[（(](?:注意|[=＝])\s*$/,'$1');
+  return zh===e.zh ? e : {...e,zh};
+}
+async function book(id, review=false) {
   const b=books.find(b=>b.id===id), raw=await rawBook(id);
-  if(!b || b.built) return raw;
+  if(!b || b.built) return review ? [] : raw;
   const scan=/\.(?:pdf|png|jpe?g|bmp|webp)\|/i.test(b.src||'') ||
     raw.some(e=>e.scan || /topsage|machine press/i.test(e.w));
-  return raw.filter(e=>!Parse.suspect(e,scan));
+  if (review) return raw.filter(e=>Parse.suspect(e,scan));
+  return raw.filter(e=>!Parse.suspect(e,scan)).map(studyEntry);
 }
 async function rescanBook(b) {
   const name=b.src.split('|')[0];
@@ -210,13 +217,12 @@ async function rescanBook(b) {
   if($('#stopit')){leave=null;await browse(b.id);}
 }
 async function reviewBook(id) {
-  const active=new Set(await book(id)), raw=await rawBook(id);
-  const review=raw.filter(e=>!active.has(e)), b=books.find(b=>b.id===id);
+  const review=await book(id,true), raw=await rawBook(id), b=books.find(b=>b.id===id);
   deep(backBtn+'<h1>待核对 · '+review.length+'</h1><p class="sub">疑似水印、残词或错配，已从练习中隐藏。可以更正后加入，也可以保留原样。</p>'+
     '<ul class="list card">'+review.slice(0,100).map((e,i)=>'<li class="row"><button class="item grow" data-check="'+i+'"><span>'+esc(e.w)+'<br><span class="sub">'+esc(e.zh)+'</span></span></button><button data-restore="'+i+'">更正并加入</button></li>').join('')+'</ul>'+
     (review.length>100?'<button id="nextReview">再看 100 条</button>':''));
   bindBack();
-  on('[data-check]',x=>{const e=review[x.dataset.check];showDefinition(e.w,e);});
+  on('[data-check]',x=>showDefinition(review[x.dataset.check].w));
   on('[data-restore]',async x=>{
     const e=review[x.dataset.restore], w=prompt('确认英文',e.w)?.trim();
     if(!w) return;
@@ -684,7 +690,11 @@ async function mistakesPage(){
       const match=q.match(/^[RLW]\|(?:card|word):(.+)$/);
       if(match && !r.first && !all.has(key(match[1]))) all.set(key(match[1]),{w:match[1]});
     }
-  const entries=Array.from(all.values()).sort((a,b)=>(b.time||0)-(a.time||0));
+  // 旧错词也可能带着误识别的书目信息，只屏蔽展示，保留原始记录。
+  const entries=Array.from(all.values(),e=>{
+    if(!e.zh || !Parse.suspect(e,!!e.scan)) return studyEntry(e);
+    return e.s ? {w:e.w,s:e.s,pair:e.pair,time:e.time} : null;
+  }).filter(Boolean).sort((a,b)=>(b.time||0)-(a.time||0));
   deep(backBtn+'<h1>错词本 · '+entries.length+'</h1><p class="sub">点单词查看详细释义。听写保留最近一次错句。</p>'+
     '<input type="text" id="wrongQuery" placeholder="搜索错词" aria-label="搜索错词"><ul class="list card" id="wrongList"></ul>'); bindBack();
   const draw=()=>{

@@ -29,6 +29,43 @@ async function passRole(p,index) {
   },index);
 }
 const T = {
+  '书前编目隔离': async b=>{
+    const p=await page(b,true);
+    const result=await p.evaluate(async()=>{
+      const noise={w:'III',zh:'甲②乙'}, word={w:'receptionist',zh:'接待员'};
+      await Host.kv.set('book:cip',[noise,word]);
+      await Host.kv.set('books',[{id:'cip',name:'旧版扫描',n:2}]);
+      await Host.kv.set('mistakes',[['iii',noise],['receptionist',word]]);
+      const prog=await Host.kv.get('prog')||{set:{rate:1}};
+      prog.set.book='cip';await Host.kv.set('prog',prog);
+      const boxes=lines=>lines.map((s,i)=>[0,i*40,300,i*40+24,s]);
+      const cip=['图书在版编目（CIP）数据','ISBN978-7-000-12345-6'];
+      const notes=Parse.wordsFromBoxes(boxes(['advanced course 高级课程（注意d）','contamination n.污染（=pollution）']));
+      return {
+        old:Parse.suspect(noise) && Parse.suspect({...noise,w:'Ⅲ'},true) && !Parse.suspect({...noise,verified:true},true),
+        line:!Parse.fromLine('①甲②乙III.①英语一词汇一高等教育').length,
+        notes:notes.length===2 && notes[0].zh==='高级课程（注意d）' && notes[1].zh.endsWith('污染（=pollution）'),
+        page:!Parse.wordsFromBoxes(boxes([...cip,'III','甲②乙']),true).length,
+        mixed:Parse.wordsFromBoxes(boxes([...cip,'apple n. 苹果'])).some(e=>e.w==='apple'),
+        valid:['mix','civil','ill','civic','III'].every(w=>!Parse.suspect({w,zh:'三'},true)) &&
+          Parse.look('III')?.zh.includes('罗马数字3'),
+        dedupe:Parse.dedupe([{...noise,scan:true},{w:'III',zh:'三',scan:true}])[0].zh==='三'
+      };
+    });
+    ok('跳过编目和分类编号，保留合页正文、正常释义和人工更正',Object.values(result).every(Boolean),result);
+    await p.reload();await p.waitForSelector('.days');if(await p.$('#dogLater'))await p.click('#dogLater');
+    await p.tab('words');await p.click('#see');await p.waitForSelector('#reviewBook',{timeout:4000});
+    ok('旧书误配只留待核对',!(await p.tx('#ls')).includes('III') && (await p.tx('#ls')).includes('receptionist') &&
+      await p.evaluate(async()=>(await Host.kv.get('book:cip')).length===2));
+    await p.click('#reviewBook');await p.waitForSelector('[data-check]');await p.click('[data-check]');await p.waitForSelector('#definition');
+    ok('查词保留罗马数字义，不把待核对的文字当成释义',(await p.tx('#cnDef')).includes('罗马数字3') &&
+      !(await p.tx('#definition')).includes('甲②乙'));
+    await p.click('#closeDef');await p.tab('words');await p.click('#more');await p.waitForSelector('.stage .word',{timeout:4000});
+    ok('练习仅出正文词条',(await p.tx('.stage .word'))==='receptionist');
+    await p.tab('words');await p.click('#wrongBook');await p.waitForSelector('#wrongList');
+    ok('错词本隐藏编目但保留原始记录',!(await p.tx('#wrongList')).includes('III') && (await p.tx('#wrongList')).includes('receptionist') &&
+      await p.evaluate(async()=>(await Host.kv.get('mistakes')).length===2));
+  },
   '内置开源词典': async b=>{
     const folder=path.join(WWW,'data','wordnet'), zip=require('zlib');
     const stats=JSON.parse(fs.readFileSync(path.join(folder,'catalog.json'),'utf8'));
