@@ -22,7 +22,7 @@ button.txt{border:0;background:none;color:var(--acc);padding:8px 6px}button.on{b
 .en{font-family:Georgia,Cambria,"Times New Roman",serif;font-size:18px;line-height:1.6}
 .stage{min-height:300px;display:flex;flex-direction:column;justify-content:center;text-align:center;gap:10px;padding:24px 16px}
 .zh{font-size:19px}.ph{color:var(--sub);font-family:"Segoe UI","Lucida Sans Unicode",sans-serif}
-input[type=text],textarea,select{font:inherit;width:100%;background:var(--card);color:var(--ink);border:1.5px solid var(--line);border-radius:10px;padding:11px 12px}
+input[type=text],#range input,textarea,select{font:inherit;width:100%;background:var(--card);color:var(--ink);border:1.5px solid var(--line);border-radius:10px;padding:11px 12px}
 textarea{min-height:120px;resize:vertical;font-size:17px}input.type{font-family:Georgia,serif;font-size:24px;text-align:center}
 input.good{border-color:var(--ok)}input.bad{border-color:var(--bad)}
 .three{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.three button{min-height:54px}
@@ -94,3 +94,7 @@ button.pri{color:var(--accink);background:var(--acc)}
 @media(max-width:375px){nav button{font-size:13px}}
 
 .fanGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.fanGrid button{padding:0 0 10px;overflow:hidden;text-align:left;border-radius:15px}.sketch svg{width:100%;display:block;margin-bottom:8px}.fanGrid b,.fanGrid small{display:block;margin:0 10px}.fanGrid small{color:var(--sub)}@media(max-width:420px){.fanGrid b{font-size:14px}}
+
+.storyName,#storyPreview .en{overflow-wrap:anywhere}
+#range .row{margin-top:14px}
+#spell .row{margin-top:14px}

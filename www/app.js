@@ -293,8 +293,8 @@ async function wifiCall(action,body={}) {
 async function snapshot() {
   const own=[];
   for(const b of books.filter(b=>!b.built)) own.push({id:b.id,name:b.name,rev:b.rev||0,list:await book(b.id)});
-  const {id,days,words,sceneStudy,sents,readCards,removedBooks,clearSents,ivTime}=P;
-  return {version:1,prog:{id,days,words,sceneStudy,sents,readCards,removedBooks,clearSents,ivTime,set:{iv:P.set.iv}},own};
+  const {id,days,words,sceneStudy,sents,stories,readCards,removedBooks,clearSents,ivTime}=P;
+  return {version:1,prog:{id,days,words,sceneStudy,sents,stories,readCards,removedBooks,clearSents,ivTime,set:{iv:P.set.iv}},own};
 }
 function syncExtras(q){
   P.readCards={...q.readCards,...P.readCards};
@@ -309,8 +309,8 @@ async function receiveSync(data){
   if (data.version!==1 || !data.prog?.id || !Array.isArray(data.own)) throw Error('请更新两端软件');
   const q=data.prog;
   if (q.id===P.id) throw Error('设备标识重复，未合并');
-  if ((q.clearSents||0)>(P.clearSents||0)) { P.sents=[]; P.clearSents=q.clearSents; }
-  if ((q.clearSents||0)<(P.clearSents||0)) q.sents=[];
+  if ((q.clearSents||0)>(P.clearSents||0)) { P.sents=[]; P.stories=[]; P.clearSents=q.clearSents; }
+  if ((q.clearSents||0)<(P.clearSents||0)) { q.sents=[]; q.stories=[]; }
   mergeProgress(q);
   P.removedBooks ||= {};
   let changed=false;
@@ -455,6 +455,7 @@ function mergeProgress(q){ let n=0;
       if (Number.isInteger(incoming.line)) local.line=Math.min((lesson.lines || sceneLines[lesson.id]).length,Math.max(local.line,incoming.line));
     }
     P.sents = Array.from(new Set([...(P.sents || []), ...(q.sents || [])]));
+    if (Array.isArray(q.stories)) q.stories.forEach(mergeStory);
     syncExtras(q); return n;
 }
 async function importProgress(f) {
@@ -484,7 +485,7 @@ async function words() {
   const d = $('#drop'); d.ondragover = e => { e.preventDefault(); d.classList.add('over'); }; d.ondragleave = () => d.classList.remove('over');
   d.ondrop = e => { e.preventDefault(); d.classList.remove('over'); const f = Array.from(e.dataTransfer.files); if (f.length) askKind(f); };
 }
-const askKind = f => { deep(`${backBtn}<h1>${esc(f.map(x => x.name).join('、'))}</h1><p>这是什么？</p><div class="row"><button class="pri" id="k1">单词书</button><button id="k2">做过的题，提取生词</button></div>`); bindBack(); $('#k1').onclick = () => importBooks(f); $('#k2').onclick = () => importExam(f); };
+const askKind = f => { deep(`${backBtn}<h1>${esc(f.map(x => x.name).join('、'))}</h1><p>这是什么？</p><div class="row"><button class="pri" id="k1">单词书</button><button id="k2">做过的题，提取生词</button>${f.length===1 && /\.pdf$/i.test(f[0].name) ? '<button id="k3">故事书，练听写</button>' : ''}</div>`); bindBack(); $('#k1').onclick = () => importBooks(f); $('#k2').onclick = () => importExam(f); if ($('#k3')) $('#k3').onclick = () => storyPdf(f); };
 document.addEventListener('paste', e => { const f = Array.from(e.clipboardData.files || []); if (f.length && !/TEXTAREA|INPUT/.test(document.activeElement.tagName)) { nav('words'); importExam(f); } });
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => e.preventDefault());
 
@@ -492,7 +493,7 @@ const bytes = async f => new Uint8Array(await f.arrayBuffer());
 /* 逐页进度；可以随时停下 */
 function progress(title) {
   deep(`<h1>${esc(title)}</h1><p id="pg">正在读取…</p><div class="bar"><i style="width:0"></i></div><p class="sub">扫描版和照片需要识别文字，每页要几秒。</p><button id="stopit">停下</button>`);
-  let dead = false; leave = () => { dead = true; }; $('#stopit').onclick = () => go('words');
+  let dead = false; leave = () => { dead = true; }; $('#stopit').onclick = () => go(cur);
   return async (i, n) => { if (dead) throw new Error('已停下'); $('#pg').textContent = `第 ${i} 页，共 ${n} 页`; $('.bar i').style.width = i / n * 100 + '%'; await new Promise(r => setTimeout(r)); };
 }
 async function importBooks(files) {
@@ -579,15 +580,107 @@ function run(queue, mode) {
 }
 
 /* ---------- 句子听写 ---------- */
+// 按书名、页码和实际选句合并，重导同一组时保留听写位置。
+function mergeStory(item) {
+  if (typeof item?.title !== 'string' || !Array.isArray(item.lines) || !item.lines.length ||
+      !item.lines.every(s => typeof s === 'string' && /[a-z]/i.test(s))) return;
+  const stories = P.stories ||= [];
+  const found = stories.find(b => b.title === item.title && b.lines.length === item.lines.length && b.lines.every((s,i) => s === item.lines[i]));
+  const done = Number.isInteger(item.done) ? Math.min(item.lines.length, Math.max(0, item.done)) : 0;
+  if (found) { found.done = Math.max(found.done,done); return found; }
+  const story = {title:item.title, lines:item.lines, done};
+  stories.push(story);
+  return story;
+}
+function playStory(story, offset = story.done === story.lines.length ? 0 : story.done) {
+  dictRun(story.lines.slice(offset,offset+5), null, n => {
+    if (story.done === offset+n-1) story.done++;
+    save();
+  });
+}
+async function storyPdf(files) {
+  if (files.length !== 1 || !(/\.pdf$/i.test(files[0].name) || files[0].type === 'application/pdf'))
+    return toast('请一次选择一本 PDF 故事书');
+  const file=files[0], name=file.name.replace(/\.pdf$/i,'');
+  nav('dict');
+  deep(backBtn + `<h1>故事书听写</h1><p class="storyName">${esc(name)}</p><div id="storyPanel">正在打开 PDF…</div>`);
+  bindBack();
+  const panel=$('#storyPanel');
+  let doc;
+  leave=()=>{ if (doc) doc.destroy().catch(()=>{}); };
+  try {
+    doc=await Parse.openPdf(await bytes(file));
+    if (!panel.isConnected) return await doc.destroy();
+  } catch(e) {
+    panel.textContent=e.name==='PasswordException'?'这本书有密码，请先选择无密码的 PDF。':'打不开这份 PDF，请检查文件后重试。';
+    return;
+  }
+  const total=doc.numPages;
+  panel.innerHTML=`<form class="card" id="range"><b>全书共 ${total} 页</b>
+    <p class="sub">按 PDF 页码选取，每次最多 20 页。扫描件会尝试识别文字。</p>
+    <div class="row"><label class="grow">起始页<input id="firstPage" type="number" inputmode="numeric" min="1" max="${total}" value="1" required></label>
+    <label class="grow">结束页<input id="lastPage" type="number" inputmode="numeric" min="1" max="${total}" value="${Math.min(5,total)}" required></label></div>
+    <p class="row"><button id="extractStory" class="pri">提取英文句子</button><button type="button" id="nextPages">下一段</button></p></form>
+    <p id="storyStatus" role="status"></p><div id="storyPreview"></div>`;
+  const form=$('#range'), first=$('#firstPage'), last=$('#lastPage'), next=$('#nextPages'), status=$('#storyStatus'), preview=$('#storyPreview');
+  const reset=()=>{ preview.replaceChildren(); status.textContent=''; next.disabled=+last.value>=total; };
+  form.oninput=reset; reset();
+  next.onclick=()=>{ const start=+last.value+1; first.value=start; last.value=Math.min(total,start+4); reset(); };
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const a=+first.value, b=+last.value;
+    reset();
+    if (b<a || b-a>=20) {status.textContent='结束页不能早于起始页，一次最多选 20 页。';return;}
+    const pages=[];
+    for(const el of form.elements) el.disabled=true;
+    try {
+      for(let i=a;i<=b;i++){
+        status.textContent='正在读取第 '+i+' 页，共选了 '+(b-a+1)+' 页…';
+        pages.push(await Parse.storyPage(doc,i));
+        if(!panel.isConnected) return;
+      }
+    } catch(e) { status.textContent='第 '+(a+pages.length)+' 页读取失败，请换一段或尝试文字版 PDF。';return; }
+    finally { for(const el of form.elements) el.disabled=false; next.disabled=b>=total; }
+    const lines=Parse.storySentences(pages.join('\n'));
+    if(!lines.length){status.textContent='没找到完整英文句子。试试正文页，或将文字粘贴到「加入自己的句子」。';return;}
+    const title=name+' · 第 '+a+(a===b?'':'–'+b)+' 页';
+    status.textContent='提取到 '+lines.length+' 句，请核对后勾选。只保存选中的文字和书名页码。';
+    preview.innerHTML=`<div class="row"><button id="saveStory" class="pri"></button><button id="toggleStory">全不选</button></div>
+      <div class="card">${lines.map(s=>'<label class="pick"><input type="checkbox" checked><span class="en">'+esc(s)+'</span></label>').join('')}</div>
+      <button id="startStory" class="pri">加入并开始听写</button>`;
+    const boxes=Array.from(preview.querySelectorAll('input')), add=$('#saveStory'), start=$('#startStory'), toggle=$('#toggleStory');
+    const update=()=>{
+      const count=boxes.filter(x=>x.checked).length;
+      add.textContent='加入听写（'+count+' 句）'; add.disabled=start.disabled=!count;
+      toggle.textContent=count===boxes.length?'全不选':'全选';
+    };
+    preview.onchange=update;update();
+    toggle.onclick=()=>{const all=boxes.every(x=>x.checked);for(const x of boxes)x.checked=!all;update();};
+    add.onclick=start.onclick=e=>{
+      const selected=lines.filter((s,i)=>boxes[i].checked);
+      const story=mergeStory({title,lines:selected});
+      P.sents=Array.from(new Set([...(P.sents||[]),...selected]));
+      save();
+      if(e.currentTarget===start)playStory(story);else dictation();
+      toast('已保存 '+selected.length+' 句，按故事顺序练习');
+    };
+  };
+}
 function dictation() {
   const mine = P.sents || [];
   top(`<h1>句子听写</h1><p class="sub">听一句，打一句。标点和大小写不算错。</p><ul class="list card">${[1, 2, 3].map(l => `<li><button class="item" data-l="${l}"><b>${LEVELS[l]}</b><span class="end">${SENTS.filter(s => s[0] === l).length} 句</span></button></li>`).join('')}<li><button class="item" data-l="9" ${mine.length ? '' : 'disabled'}><b>我的句子</b><span class="end">${mine.length} 句</span></button></li></ul>
+  <div class="card"><div class="row sp"><b>故事书听写</b><button class="pri" id="storyPdf">导入故事书 PDF</button></div>
+  <p class="sub">选页、勾选英文句子，按故事顺序每次练 5 句。选中的句子也会加入「我的句子」。</p>
+  ${(P.stories||[]).map((book,i)=>`<button class="item" data-story="${i}"><span class="grow storyName">${esc(book.title)}</span><span class="end">${book.done===book.lines.length?'重听':book.done?'继续':'开始'} · ${book.done}/${book.lines.length}</span></button>
+    ${book.done===book.lines.length && book.done>5 ? '<details><summary>分组重听</summary><div class="row">'+Array.from({length:Math.ceil(book.done/5)},(_,k)=>'<button data-story="'+i+'" data-start="'+(5*k)+'">第 '+(5*k+1)+'–'+Math.min(5*k+5,book.done)+' 句</button>').join('')+'</div></details>' : ''}`).join('')}</div>
   <details><summary>加入自己的句子</summary><textarea id="ta" placeholder="每行一句英文"></textarea><div class="row"><button class="pri" id="ad">加入</button><button id="fi">从文件提取</button>${mine.length ? '<button id="cl">清空我的句子</button>' : ''}</div></details>`);
+  $('#storyPdf').onclick=()=>pickFile('.pdf,application/pdf',storyPdf);
+  on('[data-story]', x=>playStory(P.stories[+x.dataset.story],x.dataset.start===undefined?undefined:+x.dataset.start));
   on('[data-l]', x => { const l = +x.dataset.l, a = l === 9 ? mine.slice() : SENTS.filter(s => s[0] === l).map(s => s[1]); a.sort(() => Math.random() - .5); dictRun(a.slice(0, 5)); });
   const add = a => { const n = a.filter(s => !mine.includes(s)); P.sents = mine.concat(n); save(); toast(`加入 ${n.length} 句`); dictation(); };
   $('#ad').onclick = () => { const a = $('#ta').value.split('\n').map(s => s.trim()).filter(s => /[A-Za-z]/.test(s)); a.length && add(a); };
-  $('#fi').onclick = () => pickFile('.pdf,.docx,.txt,.md,image/*', async fs => { let a = []; try { for (const f of fs) a.push(...Parse.sentences(await Parse.readText(f.name, await bytes(f), progress(f.name)))); } catch (e) { leave = null; go('dict'); return toast(e.message); } leave = null; a.length ? add(a) : (toast('没找到完整的英文句子'), dictation()); });
-  if ($('#cl')) $('#cl').onclick = () => { if (confirm('清空自己加入的句子？')) { P.clearSents=Date.now(); P.sents = []; save(); dictation(); } };
+  $('#fi').onclick = () => pickFile('.pdf,.docx,.txt,.md,image/*', async fs => { if(fs.length===1 && /\.pdf$/i.test(fs[0].name)) return storyPdf(fs); let a = []; try { for (const f of fs) a.push(...Parse.sentences(await Parse.readText(f.name, await bytes(f), progress(f.name)))); } catch (e) { if(e.message==='已停下') return; leave = null; go('dict'); return toast(e.message); } leave = null; a.length ? add(a) : (toast('没找到完整的英文句子'), dictation()); });
+  if ($('#cl')) $('#cl').onclick = () => { if (confirm('清空自己加入的句子和故事书听写进度？')) { P.clearSents=Date.now(); P.sents = []; P.stories = []; save(); dictation(); } };
 }
 const toks = s => s.toLowerCase().replace(/[’‘]/g, "'").replace(/[-–—]/g, ' ').replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter(Boolean);
 /* 逐词对齐（最长公共子序列），返回 [词, 状态] */
@@ -597,7 +690,7 @@ function diff(ref, got) {
   const o = []; let i = 0, j = 0; while (i < n || j < m) { if (i < n && j < m && a[i] === b[j]) { o.push([a[i], 'ok']); i++; j++; } else if (j < m && (i === n || t[i][j + 1] >= t[i + 1][j])) o.push([b[j++], 'extra']); else o.push([a[i++], 'miss']); }
   return { o, hit: t[0][0], n };
 }
-function dictRun(list, scene) {
+function dictRun(list, scene, onAdvance) {
   let i = scene?.start || 0; const res = [], miss = {};
   const step = () => {
     if (i >= list.length && scene) { bump("dt", list.length); toast('听写完成！试着把刚练的表达说出来。'); return scene.finish(); }
@@ -620,7 +713,7 @@ function dictRun(list, scene) {
         retry.onclick=()=>{ retry.remove(); $('#out').innerHTML=''; inp.disabled=false; inp.value=''; b.textContent='核对'; b.onclick=check; play(); };
         b.before(retry);
       }
-      b.onclick = () => { i++; if (scene) scene.advance(i); step(); }; b.focus(); };
+      b.onclick = () => { i++; if (scene) scene.advance(i); if (onAdvance) onAdvance(i); step(); }; b.focus(); };
     $('#ok').onclick = check; inp.onkeydown = e => { if (e.isComposing) return; if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); play(); } else if (e.key === 'Enter') { e.preventDefault(); check(); } }; play();
   }; step();
 }
@@ -770,7 +863,7 @@ function studyScene(p) {
     const [en, zh] = queue[0];
     deep(heading(0) + `<p>已掌握 ${s.words.length} / ${words.length}</p>
       <div class="card"><h2>${esc(zh)}</h2><p class="sub">${toks(en).length} 个词 · 首字母 ${esc(en[0])}</p>
-      <form id="spell"><input id="in" lang="en" aria-label="拼写英文" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入英文">
+      <form id="spell"><input type="text" class="type" autocorrect="off" id="in" lang="en" aria-label="拼写英文" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入英文">
       <p id="feedback" aria-live="polite"></p><div class="row"><button class="pri" id="checkWord">核对</button><button type="button" id="reveal">先看答案</button><button type="button" id="sound">听发音</button></div></form></div>`);
     bindBack();
     const input = $('#in');

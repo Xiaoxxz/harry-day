@@ -29,6 +29,38 @@ async function passRole(p,index) {
   },index);
 }
 const T = {
+  'Story PDF and spelling':async b=>{
+    const pdf=path.join(tmp,'story.pdf'), book=await b.newPage();
+    await book.setContent('<style>p{break-before:page}</style><main>Skip this cover.</main><p>Come here!<br>Mr. Green is waiting.</p><p>Are you ready? We can go now. Take my hand. We found it! Let us go home.</p>');
+    await book.pdf({path:pdf});await book.close();
+    for(const mobile of [false,true]){
+      const p=await page(b,mobile);
+      const size=()=>p.$eval('#in',e=>[e.offsetWidth,e.offsetHeight,getComputedStyle(e).fontSize,document.documentElement.scrollWidth<=innerWidth]);
+      await p.setViewport({width:mobile?360:1280,height:840});
+      await p.tab('words');await p.click('[data-m=type]');await sl(150);await p.click('#more');await p.waitForSelector('#in');
+      const reference=await size();
+      await p.tab('scene');await p.click('[data-p="0"]');const actual=await size();
+      ok('spelling dimensions '+actual,actual.join()===reference.join()&&actual[3],reference);
+      await p.type('#in','train');await p.keyboard.press('Enter');
+      ok('scene keyboard',await p.$eval('#in',x=>x.readOnly));
+      await p.tab('dict');await p.up('#storyPdf',pdf);await p.waitForSelector('#firstPage',{timeout:6000});
+      await p.$eval('#firstPage',x=>x.value=2);await p.click('#extractStory');
+      await p.waitForFunction(()=>document.querySelector('#saveStory')||document.querySelector('#storyStatus').textContent.includes('失败'),{timeout:8000});
+      const lines=await p.$$eval('#storyPreview .en',els=>els.map(e=>e.textContent));
+      ok('short dialogue + selected pages '+mobile,lines.length===7&&lines[0]==='Come here!'&&lines[1]==='Mr. Green is waiting.',lines);
+      await p.click('#toggleStory');ok('empty disabled',await p.$eval('#saveStory',el=>el.disabled));await p.click('#toggleStory');
+      await p.click('#storyPreview label:nth-child(2) input');await p.click('#saveStory');
+      ok('selection',/6 句/.test(await p.tx('[data-l="9"]'))&& /0\/6/.test(await p.tx('[data-story]')));
+      await p.click('[data-story]');ok('group of five',/共 5 句/.test(await p.tx('h1')));
+      await p.type('#in','Come here');await p.click('#ok');ok('first line',/Come here!/.test(await p.tx('#out')));
+      await p.click('#ok');await sl(650);await p.reload();await p.waitForSelector('.days');await p.tab('dict');
+      ok('resume after reload',/1\/6/.test(await p.tx('[data-story]')));
+      await p.up('#storyPdf',pdf);await p.waitForSelector('#firstPage');await p.$eval('#firstPage',x=>x.value=2);await p.click('#extractStory');await p.waitForSelector('#saveStory');await p.click('#storyPreview label:nth-child(2) input');await p.click('#startStory');
+      await p.type('#in','Are you ready');await p.click('#ok');ok('resume in order',/Are you ready/.test(await p.tx('#out')));
+      await p.tab('dict');ok('no duplicates',(await p.$$('[data-story]')).length===1&&!p.errs.length,p.errs);
+      await p.click('main details > summary');await p.click('#cl');ok('clear stories',!(await p.$('[data-story]')));
+    }
+  },
   'Custom scenes':async b=>{
     const p=await page(b,true);await p.tab('scene');
     await p.up('#importPack',path.join(__dirname,'../examples/palace-snow.json'));
@@ -101,7 +133,7 @@ const T = {
     });
     await mobile.evaluate(()=>{Native.wifi=(a,d,id)=>testWifi(a,d).then(v=>nativeDone(id,true,v),e=>nativeDone(id,false,e.message))});
     const d='2026-01-05';
-    const backup={kind:'ielts-progress',prog:{id:'old',set:{},words:{bakery:{b:2,t:2}},days:{[d]:{old:{studyMs:600000,tenths:23}}},sents:['A small kitchen.'],sceneStudy:{metro:{words:['train'],line:0}}}};
+    const backup={kind:'ielts-progress',prog:{id:'old',set:{},words:{bakery:{b:2,t:2}},days:{[d]:{old:{studyMs:600000,tenths:23}}},sents:['A small kitchen.'],stories:[{title:'Short story',lines:['A small kitchen.'],done:1}],sceneStudy:{metro:{words:['train'],line:0}}}};
     await mobile.evaluate(o=>nativeFile('old.json',btoa(JSON.stringify(o))),backup);
     await pc.evaluate(()=>nativeFile('pc.json',btoa(JSON.stringify({kind:'ielts-progress',prog:{words:{station:{b:1,t:3}},days:{},sents:[]}}))));
     await mobile.evaluate(async()=>{ await Host.kv.set('books',[{id:'btest',name:'animals',n:1,rev:4}]);await Host.kv.set('book:btest',[{w:'puppy',zh:'dog'}]);});
@@ -114,6 +146,7 @@ const T = {
     await mobile.click('#wifiNow');await synced();
     for(const device of [pc,mobile]){
       const prog=await device.evaluate(()=>Host.kv.get('prog'));
+      ok('story sync',prog.stories?.length===1&&prog.stories[0].done===1);
       ok('backup and repeat sync',prog.days[d].old.tenths===23&&prog.days[d].old.studyMs===600000&&prog.words.station&&prog.words.bakery&&prog.sents.length===1&&prog.sceneStudy.metro.words.length===1);
       const own=await device.evaluate(()=>Host.kv.get('books'));
       ok('custom book',own?.some(x=>x.name.includes('animals')),own);

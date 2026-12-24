@@ -211,6 +211,51 @@ async function toCanvas(blob) {
   const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
   URL.revokeObjectURL(img.src); return c;
 }
+/* 词表、题目和故事共用同一页的文字层与扫描识别。 */
+async function openPdf(data) {
+  const task = pdfjsLib.getDocument({ data, cMapUrl: API.base + 'lib/cmaps/', cMapPacked: true, standardFontDataUrl: API.base + 'lib/standard_fonts/', isEvalSupported: false });
+  try { return await task.promise; }
+  catch (e) { await task.destroy(); throw e; }
+}
+async function pdfPage(doc, i, story = false) {
+  const p = await doc.getPage(i);
+  try {
+    const vp = p.getViewport({ scale: 1 }), tc = await p.getTextContent();
+    const boxes = tc.items.filter(t => t.str && t.str.trim()).map(t => {
+      const [x, y] = vp.convertToViewportPoint(t.transform[4], t.transform[5]), h = Math.hypot(t.transform[2], t.transform[3]) || t.height || 10;
+      return [x, y - h, x + t.width, y, t.str];
+    });
+    // 绘本可能整页只有一句话。只要有英文就优先保留原文。
+    if (story ? boxes.some(b => /[a-z]/i.test(b[4])) : boxes.reduce((s,b) => s+b[4].length,0) >= 40)
+      return ['boxes', {boxes, lines: story ? [] : await ruleLines(p, vp)}];
+    const v = p.getViewport({ scale: Math.min(150/72, 1900/Math.max(vp.width,vp.height)) }), c = document.createElement('canvas');
+    c.width = v.width; c.height = v.height;
+    try {
+      await p.render({canvasContext:c.getContext('2d'),viewport:v}).promise;
+      return ['ocr', await API.ocr(c)];
+    } finally { c.width = 0; }
+  } finally { p.cleanup(); }
+}
+async function storyPage(doc, i) {
+  const [kind, data] = await pdfPage(doc, i, true);
+  return (kind === 'ocr' ? ocrLines(data) : boxLines(data.boxes)).join('\n');
+}
+function storySentences(text) {
+  const clean = text.normalize('NFKC').replace(/[“”"]/g,'').replace(/[‘’]/g,"'")
+    .replace(/^\s*(?:\d+|page\s+\d+|chapter\s+[\w-]+(?:\s*[:–—-].*)?)\s*$/gim,'')
+    .replace(/([a-z])-\s*\n\s*([a-z])/gi,'$1$2')
+    .replace(/\b(Mr|Mrs|Ms|Dr|Prof|St)\./gi,'$1\u0001')
+    .replace(/[\u3400-\u9fff，。！？]+/g,'\n').trim().replace(/\s+/g,' ');
+  const out=[], seen=new Set();
+  for (const part of clean.match(/[^.!?]+[.!?]+/g) || []) {
+    const s = part.trim().replace(/^['\s–—-]+/,'').replace(/\u0001/g,'.');
+    const words = s.match(/[a-z]+(?:'[a-z]+)*/gi) || [];
+    if (!/^[A-Z]/.test(s) || words.length < 2 || words.length > 45 || /[_…]|\.\.\.|https?:/i.test(s)) continue;
+    const key = s.toLowerCase();
+    if (!seen.has(key)) { seen.add(key); out.push(s); }
+  }
+  return out;
+}
 /* 逐页回调 on(页号, 总页数, 类型, 内容)；类型 rows / text / boxes / ocr */
 async function eachPage(name, u8, on) {
   const ext = (/\.[^.]+$/.exec(name.toLowerCase()) || [''])[0];
@@ -236,21 +281,11 @@ async function eachPage(name, u8, on) {
     return;
   }
   if (ext === '.pdf') {
-    const doc = await pdfjsLib.getDocument({ data: u8.slice(), cMapUrl: API.base + 'lib/cmaps/', cMapPacked: true, standardFontDataUrl: API.base + 'lib/standard_fonts/', isEvalSupported: false }).promise;
-    for (let i = 1; i <= doc.numPages; i++) {
-      const p = await doc.getPage(i), vp = p.getViewport({ scale: 1 }), tc = await p.getTextContent();
-      const boxes = tc.items.filter(t => t.str && t.str.trim()).map(t => {
-        const [x, y] = vp.convertToViewportPoint(t.transform[4], t.transform[5]), h = Math.hypot(t.transform[2], t.transform[3]) || t.height || 10;
-        return [x, y - h, x + t.width, y, t.str];
-      });
-      if (boxes.reduce((s, b) => s + b[4].length, 0) < 40) {
-        const v = p.getViewport({ scale: Math.min(150 / 72, 1900 / Math.max(vp.width, vp.height)) }), c = document.createElement('canvas');
-        c.width = v.width; c.height = v.height; await p.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
-        await on(i, doc.numPages, 'ocr', await API.ocr(c)); c.width = 0;
-      } else await on(i, doc.numPages, 'boxes', { boxes, lines: await ruleLines(p, vp) });
-      p.cleanup();
-    }
-    return doc.destroy();
+    const doc = await openPdf(u8.slice());
+    try {
+      for (let i=1; i<=doc.numPages; i++) await on(i, doc.numPages, ...await pdfPage(doc, i));
+    } finally { await doc.destroy(); }
+    return;
   }
   if (ext === '.doc') throw new Error('旧版 .doc 读不了，请先用 Word 另存为 .docx');
   throw new Error('不支持 ' + (ext || '无后缀') + ' 文件');
@@ -346,6 +381,6 @@ function examWords(text) {
   }
   return out.sort((a, b) => b.pick - a.pick || order[a.level] - order[b.level] || a.rank - b.rank);
 }
-const API = { base: '', ocr: async () => { throw new Error('这里没有文字识别功能'); }, loadDict, look, fromLine, fromRow, fromLines, wordsFromBoxes, dedupe, readBook, readText, sentences, examWords, unglueText, ocrLines };
+const API = { base: '', ocr: async () => { throw new Error('这里没有文字识别功能'); }, loadDict, look, fromLine, fromRow, fromLines, wordsFromBoxes, dedupe, readBook, readText, openPdf, storyPage, storySentences, sentences, examWords, unglueText, ocrLines };
 root.Parse = API;
 })(typeof window !== 'undefined' ? window : globalThis);
