@@ -127,69 +127,7 @@ const TASKS = [
 ];
 
 
-const IV_CATS=["英文面试"], INTERVIEW=[
-  {
-    "c": 0,
-    "zh": "介绍自己",
-    "q": "Tell me about yourself and one thing you enjoy learning.",
-    "sec": 45,
-    "pts": [
-      [
-        "介绍自己",
-        "I am|I study|I work",
-        "What do you do?"
-      ],
-      [
-        "兴趣",
-        "enjoy|like|love",
-        "What do you enjoy?"
-      ]
-    ],
-    "ref": "I am a student. I enjoy learning how maps tell stories about cities.",
-    "tip": "用一件具体的小事开始。"
-  },
-  {
-    "c": 0,
-    "zh": "克服困难",
-    "q": "Tell me about a difficult task and how you handled it.",
-    "sec": 60,
-    "pts": [
-      [
-        "挑战",
-        "difficult|problem|hard",
-        "What was the problem?"
-      ],
-      [
-        "行动",
-        "tried|asked|practised",
-        "How did you respond?"
-      ]
-    ],
-    "ref": "I found public speaking difficult. I practised with a friend and asked for feedback.",
-    "tip": "说清遇到的问题和采取的行动。"
-  },
-  {
-    "c": 0,
-    "zh": "未来的计划",
-    "q": "What would you like to achieve next year and why?",
-    "sec": 45,
-    "pts": [
-      [
-        "计划",
-        "want|plan|would like",
-        "What is your goal?"
-      ],
-      [
-        "理由",
-        "because|so that",
-        "Why is this important?"
-      ]
-    ],
-    "ref": "I plan to join a conversation club because I want to meet new people.",
-    "tip": "给出理由和可行的一步。"
-  }
-];
-const MOCK=[0,1,2], PHASES=[["2000-01-01","2199-12-31","碎片时间","从十分钟开始，给今天留一点英语。"]];
+const PHASES=[["2000-01-01","2199-12-31","碎片时间","从十分钟开始，给今天留一点英语。"]];
 PICS.push(...[
   {
     "id": "perk",
@@ -452,4 +390,4 @@ PICS.push(...[
     ]
   }
 ]);
-if (typeof module !== 'undefined') module.exports = { SENTS, PICS, TALKS, TASKS, INTERVIEW, MOCK, PHASES };
+if (typeof module !== 'undefined') module.exports = { SENTS, PICS, TALKS, TASKS, PHASES };

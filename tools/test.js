@@ -29,6 +29,48 @@ async function passRole(p,index) {
   },index);
 }
 const T = {
+  'Picture speaking estimate': async b => {
+    const p=await page(b,true);
+    const tabs=await p.$$eval('#nav button',els=>els.map(x=>x.dataset.tab));
+    ok('edition tabs',tabs.join(',')==='home,words,dict,scene,companion,calendar'&&await p.$$eval('[data-t]',els=>els.length)===3,tabs);
+    // Use completed scene preparation so these tests focus on assessment.
+    await p.evaluate(async()=>{
+      const sceneStudy={};
+      for(const pic of PICS.slice(0,5)){
+        const box=document.createElement('div');box.innerHTML=SCENES[pic.id];
+        sceneStudy[pic.id]={words:Array.from(box.querySelectorAll('[data-n]'),g=>g.dataset.n.split('|')[0]),line:100};
+      }
+      const date=new Date(Date.now()-86400000);
+      const d=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+      const attempts={['S|response:'+PICS[0].t]:{n:1,first:1},'S|response:unrelated':{n:1,first:0}};
+      const data={kind:'ielts-progress',prog:{sceneStudy,words:{},days:{[d]:{old:{attempts}}}}};
+      await nativeFile('history.json',btoa(unescape(encodeURIComponent(JSON.stringify(data)))));
+    });
+    const check=async(n)=>{
+      await p.tab('calendar');
+      const text=await p.$eval('.ability:nth-of-type(2)',el=>el.innerText);
+      ok('spoken pictures '+n,text.includes('口语')&&text.includes(n+' 题 · 100%')&&text.includes('还差')===(n<5),text);
+    };
+    const submit=async()=>{await p.click('#ans [data-ok]');await p.waitForSelector('#res > button',{timeout:3000});};
+    await check(1);
+    await p.tab('scene');await p.click('[data-a="0"]');await p.click('#ans [data-system]');await submit();
+    await p.tab('scene');await passRole(p,1);await p.click('#ans [data-system]');await p.click('#ans [data-ok]');await sl(100);
+    await p.tab('scene');await p.click('[data-p="0"]');await p.type('#ans textarea','The train is here.');await submit();
+    ok('text only',!(await p.$('[data-speaking]')));
+    await check(1);
+    for(let i=0;i<4;i++){
+      await p.tab('scene');await p.click('[data-p="'+i+'"]');
+      await p.evaluate(i=>{Native.speechDialog=id=>nativeDone(id,true,PICS[i].ref);},i);
+      await p.click('#ans [data-system]');await submit();
+      ok('coverage '+i,(await p.tx('[data-speaking]')).includes('100%'));
+      if(i===0){
+        await p.click('#res > button');await p.click('#ans [data-system]');await submit();
+        await check(2);
+      }
+    }
+    await check(5);
+    ok('picture report errors',!p.errs.length,p.errs);
+  },
   'Story PDF and spelling':async b=>{
     const pdf=path.join(tmp,'story.pdf'), book=await b.newPage();
     await book.setContent('<style>p{break-before:page}</style><main>Skip this cover.</main><p>Come here!<br>Mr. Green is waiting.</p><p>Are you ready? We can go now. Take my hand. We found it! Let us go home.</p>');
@@ -87,23 +129,23 @@ const T = {
         nativeSttEnd(id,'');
       },380);
     });
-    await p.tab('iv');await p.click('#mock');await p.click('#ans [data-mic]');
+    await p.tab('scene');await p.click('[data-a="0"]');await p.click('#ans [data-mic]');
     await p.evaluate(()=>nativeStt(ids[0],'','I am'));
     await p.click('#ans [data-ok]');
-    await p.waitForSelector('#fa [data-mic]',{timeout:5000});
-    ok('wait for final result',await p.evaluate(()=>document.querySelector('#ans textarea').value==='I am studying engineering'&&document.querySelector('#ans [data-mic]').disabled));
-    await p.click('#fa [data-mic]');
+    await p.waitForSelector('#res > button',{timeout:5000});
+    ok('wait for final result',await p.evaluate(()=>document.querySelector('#ans textarea').value==='I am studying engineering'&&document.querySelector('#ans textarea').readOnly));
+    await p.click('#res > button');await p.click('#ans [data-mic]');
     await p.evaluate(()=>{
       nativeStt(ids[1],'','at university');
       nativeStt(ids[0],'old answer','');
       nativeSttEnd(ids[0],'error 5');
     });
-    ok('ignore late speech',await p.evaluate(()=>document.querySelector('#fa textarea').value==='at university'&&document.querySelector('#fa [data-mic]').classList.contains('rec')));
+    ok('ignore late speech',await p.evaluate(()=>document.querySelector('#ans textarea').value==='at university'&&document.querySelector('#ans [data-mic]').classList.contains('rec')));
     await p.evaluate(()=>nativeSttEnd(ids[1],'error 5'));await sl(100);
-    await p.click('#fa [data-system]');
-    ok('append after error',await p.$eval('#fa textarea',e=>e.value)==='at university in London');
-    await p.click('#fa [data-mic]');await p.evaluate(()=>nativeStt(ids[2],'this year',''));
-    ok('resume after error',await p.$eval('#fa textarea',e=>e.value)==='at university in London this year'&&!p.errs.length,p.errs);
+    await p.click('#ans [data-system]');
+    ok('append after error',await p.$eval('#ans textarea',e=>e.value)==='at university in London');
+    await p.click('#ans [data-mic]');await p.evaluate(()=>nativeStt(ids[2],'this year',''));
+    ok('resume after error',await p.$eval('#ans textarea',e=>e.value)==='at university in London this year'&&!p.errs.length,p.errs);
   },
   'Companion':async b=>{
     const p=await page(b,true);await p.setViewport({width:320,height:780});await p.tab('companion');
@@ -286,7 +328,7 @@ const T = {
     },data);
     ok('all scenes',result.join() === '87,38' && !p.errs.length,[result,p.errs]);
   },
-  '内容库': async () => { const c = require(path.join(WWW, 'content.js')), miss = [], t = (w, ps, r) => ps.forEach(p => new RegExp(p[1], 'i').test(r) || miss.push(w + '/' + p[0])); [...c.PICS, ...c.TALKS, ...c.INTERVIEW].forEach(x => t(x.t || x.zh, x.pts, x.ref)); c.TASKS.forEach(x => x.turns.forEach(u => t(x.t, u.pts, u.m))); ok('参考说法都能命中自己的要点', !miss.length, miss); },
+  '内容库': async () => { const c = require(path.join(WWW, 'content.js')), miss = [], t = (w, ps, r) => ps.forEach(p => new RegExp(p[1], 'i').test(r) || miss.push(w + '/' + p[0])); [...c.PICS, ...c.TALKS].forEach(x => t(x.t || x.zh, x.pts, x.ref)); c.TASKS.forEach(x => x.turns.forEach(u => t(x.t, u.pts, u.m))); ok('参考说法都能命中自己的要点', !miss.length, miss); },
   '解析': async b => { const p = await page(b), f = s => p.evaluate(s => Parse.fromLine(s).map(e => e.w + '|' + e.zh), s), eq = async (s, w) => { const g = await f(s); ok('解析 ' + s, JSON.stringify(g) === JSON.stringify(w), g); };
     await eq('29) postgraduate 研究生', ['postgraduate|研究生']); await eq('lack v.&n.缺乏 working n.工作', ['lack|v.&n. 缺乏', 'working|n. 工作']); await eq('参加 join / attend / sit in（旁听）', ['join|参加', 'attend|参加', 'sit in|参加']); await eq('hard 一 difficult 困难的', ['difficult|困难的']);
     ok('粘连英文切开', await p.evaluate(() => Parse.unglueText('neartheancientsettlement')) === 'near the ancient settlement'); },
@@ -295,8 +337,7 @@ const T = {
     await sl(600); await p.reload(); await p.waitForSelector('.days'); ok('重开后进度还在', /1\s*天有练习/.test(await p.tx('.stat')), await p.tx('.stat')); ok('页面无报错', !p.errs.length, p.errs); },
   '导入与识别': async b => { const w = path.join(tmp, 'book', '测试词.txt'); fs.writeFileSync(w, 'resilient\nput off 推迟\n'); const p = await page(b); fs.unlinkSync(w); await p.tab('words'); ok('文件夹自动读入', (await p.tx('.list')).includes('测试词')); const png = await p.evaluate(() => { const c = document.createElement('canvas'); c.width = 900; c.height = 260; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 900, 260); g.fillStyle = '#000'; g.font = '30px Arial'; g.fillText('The archaeological manuscript was discovered in a remote valley.', 10, 60); g.fillText('Researchers proposed a controversial hypothesis about it.', 10, 130); return c.toDataURL().split(',')[1]; });
     const f = path.join(tmp, 'q.png'); fs.writeFileSync(f, png, 'base64'); await p.up('#adde', f); await p.waitForSelector('#keep', { timeout: 40000 }); const l = await p.tx('main'); ok('图片提词', /manuscript/.test(l) && /hypothesis/.test(l), l.slice(0, 300)); ok('提出听写句子', !!await p.$('#ss')); await p.click('#test'); ok('直接打字测试', !!await p.waitForSelector('#in')); ok('页面无报错', !p.errs.length, p.errs); },
-  '口语与面试': async b => { const p = await page(b), say = async x => { await p.type('#ans textarea', x); await p.click('#ans [data-ok]'); await sl(420); }, c = require(path.join(WWW, 'content.js')); await p.tab('scene'); await passRole(p,1); await say('hello there friend'); ok('漏说会追问', /对方没听到/.test(await p.tx('.card'))); for (const u of c.TASKS[1].turns) await say(u.m); ok('任务走完', /5 步里 4 步一次说清/.test(await p.tx('main')), (await p.tx('main')).slice(0, 80));
-    await p.tab('iv'); await p.click('#mock'); for (let i = 0; i < c.MOCK.length; i++) { await sl(120); await p.type('#ans textarea', 'I am here to practise English.'); await p.click('#ans [data-ok]'); await sl(380); const k = await p.$('#sk'); if (k) await k.click(); } ok('完整模拟出总结', /模拟结束/.test(await p.tx('h1')));
+  '角色扮演与听写': async b => { const p = await page(b), say = async x => { await p.type('#ans textarea', x); await p.click('#ans [data-ok]'); await sl(420); }, c = require(path.join(WWW, 'content.js')); await p.tab('scene'); await passRole(p,1); await say('hello there friend'); ok('漏说会追问', /对方没听到/.test(await p.tx('.card'))); for (const u of c.TASKS[1].turns) await say(u.m); ok('任务走完', /5 步里 4 步一次说清/.test(await p.tx('main')), (await p.tx('main')).slice(0, 80));
     await p.tab('dict'); await p.click('[data-l="1"]'); await p.type('#in', 'the a'); await p.click('#ok'); ok('听写核对', !!await p.waitForSelector('.diff')); ok('页面无报错', !p.errs.length, p.errs); },
   '手机接口（模拟）': async b => { const p = await page(b, true); await p.click('#out'); await p.tab('scene'); await passRole(p,1); await sl(100); await p.click('[data-mic]'); await sl(300); ok('语音转文字', /sore throat/.test(await p.$eval('#ans textarea', e => e.value))); await p.evaluate(() => nativeFile('w.txt', btoa('resilient\nmitigate'))); await sl(400); await p.click('#k1'); await sl(600); ok('接收外部文件', /^w/.test(await p.tx('.card'))); ok('返回键', JSON.stringify(await p.evaluate(() => [appBack(), appBack()])) === '[true,false]'); ok('导出进度', await p.evaluate(() => LOG.some(x => /^save /.test(x)))); ok('页面无报错', !p.errs.length, p.errs); }
 };

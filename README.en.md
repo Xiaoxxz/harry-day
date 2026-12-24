@@ -7,7 +7,7 @@ A corgi, ten minutes and a little English. Built for Chinese-speaking learners o
 - **Red, yellow, green.** Accumulate 10, 20 or 40 minutes across short sessions. Start with a few words, add dictation, then speak about a scene.
 - **Your material.** Import your own vocabulary lists or extract words and sentences from worksheets, PDFs and screenshots. Review OCR results before saving.
 - **Story dictation.** Pick up to 20 pages from a PDF storybook, check the English lines and work through them in reading order, five at a time. Your position and selected text can sync while the PDF stays on your device.
-- **Practice estimates.** The calendar shows rough listening, speaking, reading and writing estimates from 28 days of first attempts, practice volume and time. First-try success without hints earns a separate practice point. Points never convert to IELTS bands.
+- **Practice estimates.** The calendar shows rough listening, speaking, reading and writing estimates from 28 days of first attempts, practice volume and time. Only spoken picture descriptions count toward the speaking estimate. Feedback uses the key points in the submitted transcript and does not assess pronunciation. First-try success without hints earns a separate practice point. Points never convert to IELTS bands.
 - **Your scenes.** Explore illustrated rooms, practise a role or ask GPT for an original scene. Send [the skill](skills/harry-scene/SKILL.md) and a theme, save the resulting JSON, and import it under 场景. Try [Snow in the Courtyard](examples/palace-snow.json).
 - **Local progress.** Optional private Wi-Fi pairing and JSON backups. Speech recognition and voice synthesis may use the system provider's online services. Practice estimates are informal, not official IELTS scores.
 

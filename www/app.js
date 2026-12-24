@@ -94,10 +94,11 @@ setInterval(() => { if (!document.hidden) tick(); },1000);
 // Store tenths of a point. Only the first answer feeds the ability estimate.
 const domains = {L:'听力', S:'口语', R:'阅读', W:'写作'};
 const bonus = ms => [0,10,20,40][rankDay(ms)];
-function reward(skill,question,correct,quality=Number(correct),hint=false) {
+function reward(skill,question,correct,quality=Number(correct),hint=false,picture=false) {
   const d=today(), items=d.attempts ||= {};
   const id=skill+'|'+question;
   const r=items[id] ||= {n:0,points:0,first:Math.max(0,Math.min(1,quality))*(hint ? .5 : 1)};
+  if (skill==='S' && !r.n) r.picture=picture;
   if (r.done) return '今天这题已得分';
   r.n++;
   const gain=correct ? Math.max(2,10-2*(r.n-1+(hint?1:0))) : r.n===1 ? 1 : 0;
@@ -108,12 +109,14 @@ function reward(skill,question,correct,quality=Number(correct),hint=false) {
   if (gain) toast(msg);
   return msg;
 }
-function responseReward(id,pts,text,spoke,helped=false) {
+function responseReward(id,pts,text,spoke,helped=false,picture=false) {
   const quality=pts.filter(p=>hit(p,text)).length/Math.max(1,pts.length);
-  reward(spoke?'S':'W','response:'+id,quality===1,quality,helped);
+  reward(spoke?'S':'W','response:'+id,quality===1,quality,helped,picture);
 }
 function report() {
   const recent=day(-27), stats=Object.fromEntries(Object.keys(domains).map(k=>[k,{n:0,hits:0}]));
+  // Older records lack a source flag. Count only known picture titles.
+  const priorPictures=new Set(PICS.map(p=>'S|response:'+p.t));
   let total=0,time=0;
   for(const [date,devices] of Object.entries(P.days)){
     total+=sum(date,'tenths')+bonus(sum(date,'studyMs'));
@@ -121,6 +124,7 @@ function report() {
     time+=sum(date,'studyMs');
     for(const entry of Object.values(devices)){
       for(const [key,r] of Object.entries(entry.attempts||{})){
+        if (key[0]==='S' && !(r.picture ?? priorPictures.has(key))) continue;
         const stat=stats[key[0]];
         if(stat) {stat.n++; stat.hits+=r.first;}
       }
@@ -140,8 +144,9 @@ function report() {
     <h2>近 28 天 · 雅思练习粗估</h2><section class="card">
     <strong>${scores.length===4?'综合参考 '+(Math.floor(scores.reduce((a,b)=>a+b,0)/2)/2).toFixed(1):'四项样本够了再估综合分'}</strong>
     <p class="sub">练习 ${Math.floor(time/60000)} 分钟 · 下列百分比为首次表现</p>${rows}
+    <p class="sub">口语只统计「场景」里的看图口述。近 28 天满 5 个样本后显示估分。</p>
     <details><summary>估分依据与局限</summary>
-    <p>听力看听音拼词和整句听写，阅读看认词自评，写作看拼写和打字表达，口语只看使用麦克风后提交的文字要点。词句按首次正误，表达按首次要点命中比例，提示减半。</p>
+    <p>听力看听音拼词和整句听写，阅读看认词自评，写作看拼写和打字表达，口语只看场景描述的语音转写要点。词句按首次正误，表达按首次要点命中比例，提示减半。</p>
     <p>单项以 2 加首次表现乘 5 为基础，题量不足最低样本两倍时下调最多 20%，近四周总练习不足 240 分钟时再下调最多 10%。单项最高 6.5，综合取四项平均，均向下取半分。积分不换分。</p>
     <p>这是自定的保守练习指标，不能测出真实发音、长文阅读或整篇作文水平，也不能预测正式考试成绩。</p></details></section>`;
 }
@@ -206,7 +211,7 @@ async function plan(id, more) {                        // 今天这本书该学�
 }
 
 /* ---------- 框架 ---------- */
-const TABS = { home: '今天', words: '单词', dict: '听写', scene: '场景', iv: '面试', companion: '陪伴', calendar: '打卡' };
+const TABS = { home: '今天', words: '单词', dict: '听写', scene: '场景', companion: '陪伴', calendar: '打卡' };
 let leave = null, cur = 'home', keys = null;
 function show(html, o = {}) { if (leave) { const f = leave; leave = null; f(); } Host.stop(); keys = o.keys || null; tick();
   main.innerHTML = html;
@@ -215,7 +220,7 @@ function show(html, o = {}) { if (leave) { const f = leave; leave = null; f(); }
   if (practicing && !wasPracticing) activity();
   if (!practicing && wasPracticing) save(); if (!o.stay) scrollTo(0, 0); }
 function nav(t) { cur = t; $('#nav').innerHTML = Object.entries(TABS).map(([k, v]) => `<button data-tab="${k}" ${k === t ? 'aria-current="page"' : ''}>${v}</button>`).join(''); }
-const go = t => { nav(t); ({ home, words, dict: dictation, scene: sceneList, iv: ivList, companion, calendar })[t](); };
+const go = t => { nav(t); ({ home, words, dict: dictation, scene: sceneList, companion, calendar })[t](); };
 $('#nav').onclick = e => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); };
 const on = (sel, f) => main.querySelectorAll(sel).forEach(b => { b.onclick = e => f(b, e); });
 addEventListener('keydown', e => { if (!$('#dogNudge') && keys && !e.isComposing && !e.ctrlKey && !e.altKey && !e.metaKey) keys(e); });
@@ -261,13 +266,13 @@ async function home() {
   const c = color(), t = day(), ph = PHASES.find(p => t >= p[0] && t <= p[1]) || (t < PHASES[0][0] ? PHASES[0] : PHASES[PHASES.length - 1]);
   const id = curBook(), b = books.find(b => b.id === id), pl = b ? await plan(id) : { due: [], fresh: [] }, n = pl.due.length + pl.fresh.length;
   const known = Object.values(P.words).filter(s => s.k).length, learn = Object.values(P.words).filter(s => !s.k);
-  const wk = [...Array(7)].map((_, i) => day(-i)), did = wk.filter(d => ['nw', 'rv', 'dt', 'sc', 'iv', 'studyMs'].some(k => sum(d, k))).length;
+  const wk = [...Array(7)].map((_, i) => day(-i)), did = wk.filter(d => ['nw', 'rv', 'dt', 'sc', 'studyMs'].some(k => sum(d, k))).length;
   const what = c ? '今天的目标是'+COLORS[c][1]+'。单词、听写和口语都计时。' : '选择今天的目标，打卡颜色按实际练习时间计算。';
   top(`<h1>今天的练习目标</h1><button class="txt" data-t="calendar">已练 ${duration(sum(t,'studyMs'))} · ${levels[rankDay(sum(t,'studyMs'))][0]}　查看打卡 ›</button><p class="sub">${ph[2]} · ${ph[3]}</p>
   <div class="days">${Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" class="${c === k ? 'on' : ''}" aria-pressed="${c === k}" style="--c:var(${v[4]})">${v[0]}<small>${v[1]}</small></button>`).join('')}</div>
-  <div class="card"><p>${what}</p><div class="row"><button class="pri" data-go>${n ? `单词 ${n} 个` : '今天的单词做完了'}</button><button data-t="dict">听写 5 句</button><button data-t="scene">场景口语</button><button data-t="iv">英文面试</button></div>
+  <div class="card"><p>${what}</p><div class="row"><button class="pri" data-go>${n ? `单词 ${n} 个` : '今天的单词做完了'}</button><button data-t="dict">听写 5 句</button><button data-t="scene">场景口语</button></div>
   ${b ? `<p class="sub">当前单词书：${esc(b.name)}。新词 ${pl.fresh.length}，复习 ${pl.due.length}。积压的旧词不会一次全推给你。</p>` : ''}</div>
-  <h2>最近七天</h2><div class="stat"><div><b>${did}</b><span>天有练习</span></div><div><b>${wk.reduce((s, d) => s + sum(d, 'nw'), 0)}</b><span>新学的词</span></div><div><b>${learn.filter(s => s.b >= 4).length}</b><span>已记牢的词</span></div><div><b>${known}</b><span>本来就会</span></div><div><b>${wk.reduce((s, d) => s + sum(d, 'dt'), 0)}</b><span>听写句子</span></div><div><b>${wk.reduce((s, d) => s + sum(d, 'sc') + sum(d, 'iv'), 0)}</b><span>口语段数</span></div></div>
+  <h2>最近七天</h2><div class="stat"><div><b>${did}</b><span>天有练习</span></div><div><b>${wk.reduce((s, d) => s + sum(d, 'nw'), 0)}</b><span>新学的词</span></div><div><b>${learn.filter(s => s.b >= 4).length}</b><span>已记牢的词</span></div><div><b>${known}</b><span>本来就会</span></div><div><b>${wk.reduce((s, d) => s + sum(d, 'dt'), 0)}</b><span>听写句子</span></div><div><b>${wk.reduce((s, d) => s + sum(d, 'sc'), 0)}</b><span>口语段数</span></div></div>
   <h2>设置与进度</h2><div class="card"><label class="row">朗读语速 <select id="rate" style="width:auto">${[[.75, '慢'], [.9, '稍慢'], [1, '正常'], [1.15, '稍快']].map(([v, n]) => `<option value="${v}" ${P.set.rate == v ? 'selected' : ''}>${n}</option>`).join('')}</select><button class="txt" id="try">试听</button></label>
   <div class="row"><button id="out">导出进度</button><button id="in">导入进度</button></div><p class="sub">${Host.android ? '导出后可发到电脑' : '导出后可用微信或数据线传到手机'}，在另一边点“导入进度”。同一个词以最近一次练习为准，不会互相覆盖。</p></div>`);
   on('[data-c]', x => { today().color = x.dataset.c; for (const v of Object.values(P.days[t])) v.color = x.dataset.c; save(); home(); });
@@ -293,17 +298,8 @@ async function wifiCall(action,body={}) {
 async function snapshot() {
   const own=[];
   for(const b of books.filter(b=>!b.built)) own.push({id:b.id,name:b.name,rev:b.rev||0,list:await book(b.id)});
-  const {id,days,words,sceneStudy,sents,stories,readCards,removedBooks,clearSents,ivTime}=P;
-  return {version:1,prog:{id,days,words,sceneStudy,sents,stories,readCards,removedBooks,clearSents,ivTime,set:{iv:P.set.iv}},own};
-}
-function syncExtras(q){
-  P.readCards={...q.readCards,...P.readCards};
-  P.set.iv ||= {}; P.ivTime ||= {};
-  for(const [id,count] of Object.entries(q.set?.iv||{})){
-    if(!/^\d+$/.test(id)) continue;
-    const t=q.ivTime?.[id]||0;
-    if(P.set.iv[id]===undefined || t>(P.ivTime[id]||0)) { P.set.iv[id]=count; P.ivTime[id]=t; }
-  }
+  const {id,days,words,sceneStudy,sents,stories,readCards,removedBooks,clearSents}=P;
+  return {version:1,prog:{id,days,words,sceneStudy,sents,stories,readCards,removedBooks,clearSents},own};
 }
 async function receiveSync(data){
   if (data.version!==1 || !data.prog?.id || !Array.isArray(data.own)) throw Error('请更新两端软件');
@@ -441,7 +437,7 @@ function mergeProgress(q){ let n=0;
         if (Number.isFinite(info.studyMs)) merged[id].studyMs = Math.max(merged[id].studyMs || 0, info.studyMs);
       }
       for (const [id,info] of Object.entries(v)) {
-        for(const k of ['nw','rv','dt','sc','iv']) if(info[k]) merged[id][k]=Math.max(merged[id][k]||0,info[k]);
+        for(const k of ['nw','rv','dt','sc']) if(info[k]) merged[id][k]=Math.max(merged[id][k]||0,info[k]);
         if(info.attempts) merged[id].attempts={...info.attempts,...merged[id].attempts};
       }
       P.days[d] = merged;
@@ -456,7 +452,7 @@ function mergeProgress(q){ let n=0;
     }
     P.sents = Array.from(new Set([...(P.sents || []), ...(q.sents || [])]));
     if (Array.isArray(q.stories)) q.stories.forEach(mergeStory);
-    syncExtras(q); return n;
+    P.readCards={...q.readCards,...P.readCards}; return n;
 }
 async function importProgress(f) {
   try {
@@ -753,7 +749,7 @@ function answerBox(el, { done, label = '说完了，看结果', rows = 5 }) {
     try {
       const text = await Host.speechDialog();
       if (disposed || !el.isConnected) return;
-      if (text) { ta.value = (ta.value.trim() + ' ' + text).trim(); spoke = true; }
+      if (text?.trim()) { ta.value = (ta.value.trim() + ' ' + text).trim(); spoke = true; }
       st.textContent = text ? '已追加识别结果，可以修改或继续说。' : '未收到新文字，原回答已保留。';
     } catch (e) { st.textContent = e.message; }
     finally { if (!disposed) controls(false); }
@@ -764,9 +760,9 @@ function answerBox(el, { done, label = '说完了，看结果', rows = 5 }) {
     Host.stop(); const stt = inSpeech = mode() === 'stt'; controls(true);
     try { if (!stt || !Host.android) await Host.record(); } catch (e) { if (!stt) { controls(false); st.textContent = '麦克风打不开，请检查权限，或直接打字。'; return; } }
     if (disposed) { Host.stopRecord().catch(()=>{}); return; }
-    going = true; controls(false); spoke = true; t0 = Date.now(); base = ta.value.trim(); mic.textContent = '■ 停'; mic.classList.add('rec');
+    going = true; controls(false); t0 = Date.now(); base = ta.value.trim(); mic.textContent = '■ 停'; mic.classList.add('rec');
     const tick = () => { if (!document.hidden && going) activity(); const s = Math.round(used + (Date.now() - t0) / 1000); st.textContent = `${stt ? '正在转文字' : '正在录音，说完把要点打出来'} ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }; tick(); tm = setInterval(tick, 500);
-    if (stt) Host.listen((fin, mid) => { if (disposed) return; if (fin) base = (base + ' ' + fin).trim(); ta.value = (base + ' ' + (mid || '')).trim(); }, m => { if (m && !disposed) { off(); st.textContent = m; } });
+    if (stt) Host.listen((fin, mid) => { if (disposed) return; if (fin) { base = (base + ' ' + fin).trim(); if (fin.trim()) spoke = true; } ta.value = (base + ' ' + (mid || '')).trim(); }, m => { if (m && !disposed) { off(); st.textContent = m; } });
   };
   if ($('[data-md]', el)) $('[data-md]', el).onchange = e => { P.set.voice = e.target.checked ? 'rec' : 'stt'; save(); };
   $('[data-ok]', el).onclick = async () => { if (busy || disposed) return; controls(true); await off(); if (!Host.android) await new Promise(r => setTimeout(r, 250)); if (disposed || !el.isConnected) return; const v = ta.value.trim(); if (v.split(/\s+/).filter(Boolean).length < 2) { controls(false); st.textContent = '还没有内容。录了音也请把要点打成文字，才能核对。'; return; } leave = null; disposed = true; controls(true); ta.readOnly = true; st.textContent = '已提交'; done(v, used, spoke, url); };
@@ -785,9 +781,12 @@ function metrics(t, sec, spoke) {
   return `<div class="stat"><div><b>${w.length}</b><span>词</span></div>${wpm ? `<div><b>${wpm}</b><span>词 / 分钟</span></div>` : ''}<div><b>${link.length}</b><span>种连接词</span></div>${spoke ? `<div><b>${fil}</b><span>处填充词</span></div>` : ''}</div>${tips.length ? `<p>${tips.map(esc).join('<br>')}</p>` : ''}`;
 }
 /* 自由论述的结果 */
-function review(el, { pts, ref, t, sec, spoke, url, tip }) {
+function review(el, { pts, ref, t, sec, spoke, url, tip, picture = false }) {
   const n = pts.filter(p => hit(p, t)).length;
-  el.innerHTML = `<div class="card"><h2 style="margin-top:0">说到 ${n} / ${pts.length} 个要点</h2>${ptsHtml(pts, t)}${metrics(t, sec, spoke)}${url ? `<audio controls src="${url}"></audio>` : ''}</div><details><summary>看参考说法</summary><p class="en">${esc(ref)}</p>${tip ? `<p class="sub">${esc(tip)}</p>` : ''}<button data-rd>🔊 听参考</button></details><p class="sub">要点靠关键词判断，换了说法可能漏判；语法没有检查，请对照参考自己听一遍。</p>`;
+  const score = picture ? (spoke
+    ? '<p class="reward" data-speaking>本次口语要点覆盖 '+Math.round(100*n/pts.length)+'%</p><p class="sub">按提交的转写文字核对，不评发音。同一设备每天每个场景只用首次口述估分。</p>'
+    : '<p class="sub">本次按文字回答点评。用语音转文字描述这张图，才计入口语估分。</p>') : '';
+  el.innerHTML = `<div class="card">${score}<h2 style="margin-top:0">说到 ${n} / ${pts.length} 个要点</h2>${ptsHtml(pts, t)}${metrics(t, sec, spoke)}${url ? `<audio controls src="${url}"></audio>` : ''}</div><details><summary>看参考说法</summary><p class="en">${esc(ref)}</p>${tip ? `<p class="sub">${esc(tip)}</p>` : ''}<button data-rd>🔊 听参考</button></details><p class="sub">要点靠关键词判断，换了说法可能漏判；语法没有检查，请对照参考自己听一遍。</p>`;
   $('[data-rd]', el).onclick = () => say(ref.replace(/_{3,}/g, 'something'), { local: true });
 }
 
@@ -940,7 +939,7 @@ async function installPack(file){
 async function sceneList() {
   const pics = (await Host.kv.get('pics')) || [];
   const fan = PICS.map((p,i)=>p.series ? `<button data-p="${i}"><span class="sketch">${SCENES[p.id].replace(/<g class="obj"[^>]+>/g,'<g>')}</span><b>${p.t}</b><small>${sceneLabel(p)}</small></button>` : '').join('');
-  top(`<h1>场景口语</h1><h2>老友记 · 简笔画</h2><p class="sub">看图认地点，背 6 个词，听写 3 句，再用自己的话讲一讲。</p><div class="fanGrid">${fan}</div><h2>我的定制场景</h2><button id="importPack">导入 GPT 场景 JSON</button><ul class="list card">${PICS.map((p,i)=>p.custom?`<li><button class="item" data-p="${i}"><b>${esc(p.t)}</b><span class="end">${sceneLabel(p)}</span></button></li>`:'').join('')}</ul><h2>看图描述</h2><ul class="list card">${PICS.map((p, i) => p.series || p.custom ? '' : `<li><button class="item" data-p="${i}"><b>${p.t}</b><span class="end">${sceneLabel(p)}</span></button></li>`).join('')}${pics.map((p, i) => `<li class="row"><button class="item grow" data-o="${i}"><b>${esc(p.name)}</b><span class="end">我的图片</span></button><button class="txt" data-x="${i}">删除</button></li>`).join('')}</ul><button id="ap">放入自己的图片</button>
+  top(`<h1>场景口语</h1><p class="sub">用语音转文字描述图片，提交后查看要点得分。打字练习计入写作。</p><h2>老友记 · 简笔画</h2><p class="sub">看图认地点，背 6 个词，听写 3 句，再用自己的话讲一讲。</p><div class="fanGrid">${fan}</div><h2>我的定制场景</h2><button id="importPack">导入 GPT 场景 JSON</button><ul class="list card">${PICS.map((p,i)=>p.custom?`<li><button class="item" data-p="${i}"><b>${esc(p.t)}</b><span class="end">${sceneLabel(p)}</span></button></li>`:'').join('')}</ul><h2>看图描述</h2><ul class="list card">${PICS.map((p, i) => p.series || p.custom ? '' : `<li><button class="item" data-p="${i}"><b>${p.t}</b><span class="end">${sceneLabel(p)}</span></button></li>`).join('')}${pics.map((p, i) => `<li class="row"><button class="item grow" data-o="${i}"><b>${esc(p.name)}</b><span class="end">我的图片</span></button><button class="txt" data-x="${i}">删除</button></li>`).join('')}</ul><button id="ap">放入自己的图片</button>
   <h2>角色扮演，完成任务</h2><ul class="list card">${TASKS.map((t, i) => `<li><button class="item" data-k="${i}"><span class="grow"><b>${t.t}</b><br><span class="sub">${t.goal}</span></span><span class="end">${sceneLabel(roleLesson(t))}</span></button></li>`).join('')}</ul>
   <h2>听对话，再论述</h2><ul class="list card">${TALKS.map((t, i) => `<li><button class="item" data-a="${i}"><b>${t.t}</b><span class="end">${t.who.join(' 和 ')}</span></button></li>`).join('')}</ul>`);
   $('#importPack').onclick=()=>pickFile('.json,application/json',fs=>installPack(fs[0]));
@@ -962,9 +961,24 @@ function picture(p) {
     };
     main.append(again);
   }
-  freeAnswer(p);
+  freeAnswer(p, true);
 }
-function freeAnswer(p) { const f = () => answerBox($('#ans'), { done: (t, sec, spoke, url) => { responseReward(p.t,p.pts,t,spoke); bump('sc'); review($('#res'), { pts: p.pts, ref: p.ref, t, sec, spoke, url }); const b = document.createElement('button'); b.textContent = '再说一遍'; b.onclick = () => { $('#res').innerHTML = ''; f(); }; $('#res').append(b); $('#res').scrollIntoView({ block: 'start' }); } }); f(); }
+function freeAnswer(p, picture = false) {
+  function again() {
+    answerBox($('#ans'), { done: (t, sec, spoke, url) => {
+      responseReward(p.t, p.pts, t, spoke, false, picture);
+      bump('sc');
+      const el=$('#res');
+      review(el, { pts:p.pts, ref:p.ref, t, sec, spoke, url, picture });
+      const b=document.createElement('button');
+      b.textContent='再说一遍';
+      b.onclick=()=>{el.replaceChildren(); again();};
+      el.append(b);
+      el.scrollIntoView({block:'start'});
+    }});
+  }
+  again();
+}
 function talk(a) {
   let stop = false; const lines = () => a.lines.map(([w, t]) => `<div class="say ${w ? 'me' : ''}"><small>${a.who[w]}</small><span class="en">${esc(t)}</span></div>`).join('');
   deep(`${backBtn}<h1>${esc(a.t)}</h1><p class="sub">先听 ${a.who.join(' 和 ')} 的对话，不看文字，听两遍再论述。</p><div class="row"><button class="pri" id="pl">🔊 播放对话</button><button id="tx">看文字</button></div><div id="lines" hidden>${lines()}</div><h2>你来说</h2><p class="en">${esc(a.q)}</p><div id="ans"></div><div id="res"></div>`); bindBack();
@@ -995,30 +1009,6 @@ function role(k) {
   };
   const end = () => { bump('sc'); const last = { 2: '一次说清', 1: '经追问或提示完成', 0: '没说到关键信息' }; deep(`${backBtn}<h1>任务完成，做得好！${esc(k.t)}</h1><p>${k.turns.length} 步里 ${score.filter(s => s === 2).length} 步一次说清。</p><ul class="list card">${k.turns.map((u, j) => `<li><button class="item" data-s="${esc(u.m)}"><span class="grow"><b class="${['bad', 'warn', 'good'][score[j]]}">${last[score[j]]}</b> ${esc(u.zh)}<br><span class="en sub">${esc(u.m)}</span></span></button></li>`).join('')}</ul><p class="sub">点一行可以听参考说法。</p><div class="row"><button class="pri" id="ag">再来一次</button><button data-back>换一个任务</button></div>`); bindBack(); on('[data-s]', x => say(x.dataset.s)); $('#ag').onclick = () => role(k); };
   step();
-}
-
-/* ---------- 英文模拟面试 ---------- */
-function ivList() {
-  const seen = P.set.iv || {};
-  top(`<h1>英文模拟面试</h1><p class="sub">从自我介绍到未来计划，练习回答与追问。</p><button class="pri" id="mock">完整模拟：${MOCK.length} 题，约 3 分钟</button>
-  ${IV_CATS.map((c, k) => `<h2>${c}</h2><ul class="list card">${INTERVIEW.map((q, i) => q.c !== k ? '' : `<li><button class="item" data-q="${i}"><span class="grow"><b>${esc(q.zh)}</b><br><span class="en sub">${esc(q.q)}</span></span><span class="end">${seen[i] !== undefined ? seen[i] + '/' + q.pts.length : ''}</span></button></li>`).join('')}</ul>`).join('')}`);
-  $('#mock').onclick = () => interview(MOCK.slice()); on('[data-q]', x => interview([+x.dataset.q]));
-}
-function interview(ids) {
-  let n = 0; const all = [], full = ids.length > 1; const hear = t => say(t, { local: true });
-  const ask = () => {
-    const id = ids[n], q = INTERVIEW[id];
-    deep(`${backBtn}<h1>${full ? `第 ${n + 1} 题，共 ${ids.length} 题` : esc(q.zh)}</h1><p class="en" style="font-size:21px">${esc(q.q)}</p><p class="sub">建议 ${q.sec} 秒以内${full ? '' : '。' + esc(q.tip)}</p><button class="txt" id="rp">🔊 再听问题</button><div id="ans"></div><div id="res"></div>`); bindBack(); hear(q.q); $('#rp').onclick = () => hear(q.q);
-    answerBox($('#ans'), { label: '答完了', done: (t, sec, spoke, url) => { responseReward('iv:'+id,q.pts,t,spoke); const miss = q.pts.find(p => !hit(p, t)); if (!miss) return result(q, id, t, sec, spoke, url);
-      $('#res').innerHTML = `<h2>追问</h2><p class="en" style="font-size:20px">${esc(miss[2])}</p><div id="fa"></div><button class="txt" id="sk">跳过追问</button>`; hear(miss[2]); $('#res').scrollIntoView({ block: 'start' }); const fin = (t2 = '', s2 = 0, sp2 = false, u2) => result(q, id, t + ' ' + t2, sec + s2, spoke || sp2, url || u2); answerBox($('#fa'), { label: '答完了', rows: 3, done: fin }); $('#sk').onclick = () => { if (leave) { const f = leave; leave = null; f(); } fin(); }; } });
-  };
-  const result = (q, id, t, sec, spoke, url) => {
-    const got = q.pts.filter(p => hit(p, t)).length; (P.ivTime ||= {})[id]=Date.now(); P.set.iv = Object.assign({}, P.set.iv, { [id]: got }); bump('iv'); all.push({ q, t, sec, spoke, url, got }); n++;
-    if (full && n < ids.length) return ask(); if (full) return summary();
-    deep(`${backBtn}<h1>${esc(q.zh)}</h1><p class="en">${esc(q.q)}</p><div class="card"><p class="en">${esc(t)}</p></div><div id="res"></div><div class="row"><button class="pri" id="ag">再答一次</button><button data-back>换一题</button></div>`); bindBack(); review($('#res'), { pts: q.pts, ref: q.ref, t, sec, spoke, url, tip: q.tip }); $('#ag').onclick = () => { n = 0; all.length = 0; ask(); };
-  };
-  const summary = () => { const a = all.reduce((s, x) => s + x.got, 0), b = all.reduce((s, x) => s + x.q.pts.length, 0); deep(`${backBtn}<h1>模拟结束：说到 ${a} / ${b} 个要点</h1>${all.map((x, i) => `<details ${x.got < x.q.pts.length ? 'open' : ''}><summary>${i + 1}. ${esc(x.q.zh)}　${x.got}/${x.q.pts.length}</summary><p class="en">${esc(x.t)}</p><div data-r="${i}"></div></details>`).join('')}`); bindBack(); all.forEach((x, i) => review($(`[data-r="${i}"]`), { pts: x.q.pts, ref: x.q.ref, t: x.t, sec: x.sec, spoke: x.spoke, url: x.url, tip: x.q.tip })); };
-  ask();
 }
 
 /* ---------- 启动 ---------- */
