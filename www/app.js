@@ -1,0 +1,949 @@
+/* 界面与学习进度。朗读、识别等走 Host；文件解析走 Parse；题目内容在 content.js / scenes.js */
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s), main = $('#main');
+const esc = s => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const day = (off = 0) => { const d = new Date(); d.setDate(d.getDate() + off); return dayKey(d); };
+const dayKey = d => { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+let tt; const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('show'), 3200); };
+const say = (t, o) => Host.speak(t, Object.assign({ rate: P.set.rate }, o)).catch(e => toast(e.message));
+
+/* ---------- 数据 ---------- */
+const STEP = [0, 1, 2, 4, 7, 15, 30, 60];            // 复习间隔（天）
+const COLORS = { red: ['红日', '10 分钟', 5, 10, '--red'], yellow: ['黄日', '20 分钟', 10, 40, '--yel'], green: ['绿日', '40 分钟', 20, 80, '--grn'] };
+let P = null, books = [], cache = {};                // P: {id, set, words, days, own}
+const blank = () => ({ id: Math.random().toString(36).slice(2, 8), set: { rate: 1, book: '' }, words: {}, days: {}, sents: [] });
+let saveT; const save = () => { clearTimeout(saveT); saveT = setTimeout(flush, 400); };
+const flush = async () => { clearTimeout(saveT); await Host.kv.set('prog', P); if (Host.pc) Host.pc.backup(JSON.stringify(P)).catch(() => {}); };
+const levels = [
+  ['灰日',0,'再练一会儿，点亮今天。'],
+  ['红日',10,'坚持了 10 分钟，今天已经打卡！'],
+  ['黄日',20,'已经专注 20 分钟，做得好！'],
+  ['绿日',40,'40 分钟达成！今天的努力值得庆祝。']
+];
+const rankDay = ms => ms >= 2400000 ? 3 : ms >= 1200000 ? 2 : ms >= 600000 ? 1 : 0;
+const duration = ms => Math.floor(ms/60000) + ' 分 ' + String(Math.floor(ms/1000)%60).padStart(2,'0') + ' 秒';
+let lastTick = Date.now(), activeUntil = 0, practicing = false;
+const roasts = [
+  '你昨天说的“明天一定”，今天来上班了吗？',
+  '我腿这么短都出门遛了两圈，你的英语还在原地趴着。',
+  '你点开我，是来学英语，还是来检查我掉不掉毛？',
+  '背单词要是有你给自己找借口这么流利，我早就退休了。',
+  '再盯着我看，我也不会替你去考雅思。',
+  '你都把我点开了，十分钟还得我替你学？'
+];
+const dogFace = '<img src="harry.png" alt="小柯基">';
+let lastNudge='', cheerTimer;
+function nudge() {
+  if (!P || document.hidden || practicing || cur!=='home' || !$('.days') || $('#dogNudge')) return;
+  const key=day(), ms=sum(key,'studyMs');
+  if (ms>=600000 || lastNudge===key) return;
+  try { if (localStorage.getItem('dogNudgeDay')===key) return; } catch {}
+  lastNudge=key;
+  const box=document.createElement('dialog');
+  box.id='dogNudge';
+  box.setAttribute('aria-labelledby','dogTitle');
+  const line=ms ? (ms>=480000?'就差这点时间了，你打算在终点线前安营扎寨？':'练到一半就跑，我叼球都知道要叼回来。') : roasts[Math.floor(Math.random()*roasts.length)];
+  box.innerHTML=dogFace+'<h2 id="dogTitle">今天还没打卡！</h2><p>'+line+'</p><p class="sub">再练 '+duration(Math.ceil((600000-ms)/1000)*1000)+' 就能点亮红日。</p><div class="row"><button id="dogLater">知道了</button><button class="pri" id="dogStart">这就去练</button></div>';
+  document.body.append(box);
+  box.addEventListener('cancel',e=>{ e.preventDefault(); box.remove(); });
+  $('#dogLater').onclick=()=>box.remove();
+  $('#dogStart').onclick=()=>{ box.remove(); go('words'); };
+  box.showModal();
+  try { localStorage.setItem('dogNudgeDay',key); } catch {}
+}
+function cheer(rank) {
+  clearTimeout(cheerTimer);
+  const el=$('#dogCheer') || document.createElement('aside');
+  el.id='dogCheer'; el.setAttribute('role','status');
+  const message=['','十分钟拿下！来，跟我的小短爪击个掌！','二十分钟！你管住了拖延，我没管住尾巴。','四十分钟！今天你是学霸，我负责给你当头号粉丝！'][rank];
+  el.innerHTML=dogFace+'<div><b>'+levels[rank][0]+'打卡成功 · 时长奖励 '+[0,1,2,4][rank]+' 分</b><div>'+message+'</div></div><button aria-label="关闭祝贺">×</button>';
+  document.body.append(el);
+  el.querySelector('button').onclick=()=>el.remove();
+  cheerTimer=setTimeout(()=>el.remove(),5500);
+}
+function tick() {
+  const now = Date.now(), start = lastTick;
+  lastTick = now;
+  if (!P || !practicing || now <= start || now - start > 10000) return;
+  const end = Math.min(now, activeUntil);
+  for (let a = start; a < end;) {
+    const d = new Date(a), key = dayKey(d);
+    d.setHours(24,0,0,0);
+    const b = Math.min(end,d.getTime()), before = sum(key,'studyMs');
+    const entries = P.days[key] ||= {}, row = entries[P.id] ||= {nw:0,rv:0};
+    row.studyMs = (row.studyMs || 0) + b - a;
+    const rank = rankDay(before + b - a);
+    if (rank > rankDay(before)) cheer(rank);
+    a = b;
+    if (rank > rankDay(before) || Math.floor(before/15000) !== Math.floor(sum(key,'studyMs')/15000)) save();
+  }
+}
+function activity() {
+  tick();
+  if (!document.hidden) activeUntil = Date.now() + 90000;
+}
+for (const name of ['pointerdown','keydown','input','wheel','touchmove']) document.addEventListener(name,activity,{capture:true,passive:true});
+document.addEventListener('visibilitychange', () => {
+  tick();
+  activeUntil = document.hidden ? 0 : Date.now()+90000;
+  if (document.hidden && P) flush(); else if (!document.hidden) nudge();
+});
+addEventListener('pagehide', () => { tick(); activeUntil = 0; if (P) flush(); });
+setInterval(() => { if (!document.hidden) tick(); },1000);
+// Store tenths of a point. Only the first answer feeds the ability estimate.
+const domains = {L:'听力', S:'口语', R:'阅读', W:'写作'};
+const bonus = ms => [0,10,20,40][rankDay(ms)];
+function reward(skill,question,correct,quality=Number(correct),hint=false) {
+  const d=today(), items=d.attempts ||= {};
+  const id=skill+'|'+question;
+  const r=items[id] ||= {n:0,points:0,first:Math.max(0,Math.min(1,quality))*(hint ? .5 : 1)};
+  if (r.done) return '今天这题已得分';
+  r.n++;
+  const gain=correct ? Math.max(2,10-2*(r.n-1+(hint?1:0))) : r.n===1 ? 1 : 0;
+  r.points+=gain; r.done=correct;
+  d.tenths=(d.tenths||0)+gain;
+  save();
+  const msg=(correct ? '答对了' : '再试一次')+' · 第 '+r.n+' 次'+(gain?'　+'+(gain/10).toFixed(1)+' 分':'');
+  if (gain) toast(msg);
+  return msg;
+}
+function responseReward(id,pts,text,spoke,helped=false) {
+  const quality=pts.filter(p=>hit(p,text)).length/Math.max(1,pts.length);
+  reward(spoke?'S':'W','response:'+id,quality===1,quality,helped);
+}
+function report() {
+  const recent=day(-27), stats=Object.fromEntries(Object.keys(domains).map(k=>[k,{n:0,hits:0}]));
+  let total=0,time=0;
+  for(const [date,devices] of Object.entries(P.days)){
+    total+=sum(date,'tenths')+bonus(sum(date,'studyMs'));
+    if(date<recent || date>day()) continue;
+    time+=sum(date,'studyMs');
+    for(const entry of Object.values(devices)){
+      for(const [key,r] of Object.entries(entry.attempts||{})){
+        const stat=stats[key[0]];
+        if(stat) {stat.n++; stat.hits+=r.first;}
+      }
+    }
+  }
+  const scores=[], todayBonus=bonus(sum(day(),'studyMs')), todayPoints=sum(day(),'tenths');
+  const rows=Object.entries(domains).map(([skill,name])=>{
+    const {n,hits}=stats[skill], rate=n?hits/n:0, min={L:10,S:5,R:20,W:10}[skill];
+    const band=Math.floor(2*Math.min(6.5, (2+5*rate)*Math.min(1,n/(2*min)*.2+.8)*(.9+.1*Math.min(1,time/14400000))))/2;
+    if(n>=min) scores.push(band);
+    return `<div class="ability"><b>${name}</b><span>${n} 题 · ${n?Math.round(rate*100)+'%':'暂无'}</span><b>${n>=min?band.toFixed(1):'还差 '+(min-n)+' 题'}</b></div>`;
+  }).join('');
+  return `<section class="card"><h2 style="margin:0">今日 +${((todayPoints+todayBonus)/10).toFixed(1)} 分</h2>
+    <p class="sub">答题 ${(todayPoints/10).toFixed(1)} · 时长奖励 ${todayBonus/10} · 累计 ${(total/10).toFixed(1)} 分</p>
+    <details><summary>积分规则</summary><p>首次答对 +1，第二次 +0.8，第三次 +0.6，第四次 +0.4，之后 +0.2。首次答错另奖 0.1，同一设备每天每题只奖励一次答错和一次答对。用提示答对降一档。</p>
+    <p>红、黄、绿日分别奖励 1、2、4 分，只取当天最高档。重听不扣分。单词按练习模式分别记录。</p></details></section>
+    <h2>近 28 天 · 雅思练习粗估</h2><section class="card">
+    <strong>${scores.length===4?'综合参考 '+(Math.floor(scores.reduce((a,b)=>a+b,0)/2)/2).toFixed(1):'四项样本够了再估综合分'}</strong>
+    <p class="sub">练习 ${Math.floor(time/60000)} 分钟 · 下列百分比为首次表现</p>${rows}
+    <details><summary>估分依据与局限</summary>
+    <p>听力看听音拼词和整句听写，阅读看认词自评，写作看拼写和打字表达，口语只看使用麦克风后提交的文字要点。词句按首次正误，表达按首次要点命中比例，提示减半。</p>
+    <p>单项以 2 加首次表现乘 5 为基础，题量不足最低样本两倍时下调最多 20%，近四周总练习不足 240 分钟时再下调最多 10%。单项最高 6.5，综合取四项平均，均向下取半分。积分不换分。</p>
+    <p>这是自定的保守练习指标，不能测出真实发音、长文阅读或整篇作文水平，也不能预测正式考试成绩。</p></details></section>`;
+}
+
+function calendar(date = new Date()) {
+  const year=date.getFullYear(), month=date.getMonth(), first=new Date(year,month,1);
+  const count=new Date(year,month+1,0).getDate(), todayKey=day(), ms=sum(todayKey,'studyMs'), rank=rankDay(ms);
+  const next=levels[rank+1], goal=color(), target=goal ? COLORS[goal][0] : '';
+  let total=0, done=0, grid='';
+  for (let i=1;i<=count;i++) {
+    const key=dayKey(new Date(year,month,i)), time=sum(key,'studyMs'), r=rankDay(time);
+    total+=time; if (r) done++;
+    grid+=`<button data-date="${key}" class="d${r}" ${key>todayKey?'disabled':key===todayKey?'aria-current="date"':''} aria-label="${key} ${levels[r][0]} ${duration(time)}">${i}<small>${time>=60000?Math.floor(time/60000)+'分':time?'&lt;1分':'&nbsp;'}</small></button>`;
+  }
+  top(`<h1>练习打卡</h1><section class="card">
+    <p class="sub">今天 ${target?' · 目标 '+target:''}</p><h2 style="margin-top:0">${duration(ms)} · ${levels[rank][0]}</h2>
+    <div class="bar"><i style="width:${Math.min(100,ms/24000)}%"></i></div>
+    <p>${levels[rank][2]}</p>${next?'<p class="sub">距'+next[0]+'还差 '+duration(Math.ceil((next[1]*60000-ms)/1000)*1000)+'</p>':''}</section>
+    <div class="row sp"><button id="prev" aria-label="上个月">‹</button><b>${year} 年 ${month+1} 月</b><button id="next" aria-label="下个月" ${first>=new Date(new Date().getFullYear(),new Date().getMonth(),1)?'disabled':''}>›</button></div>
+    <p class="sub">本月打卡 ${done} 天 · 累计 ${Math.floor(total/60000)} 分钟</p>
+    <div class="calendar">${Array.from('一二三四五六日',x=>'<b>'+x+'</b>').join('')}${'<span></span>'.repeat((first.getDay()+6)%7)}${grid}</div>
+    <div class="legend">${levels.map(([name,min],i)=>`<span class="d${i}">${name} ${min?min+'分':'不足10分'}</span>`).join('')}</div>
+    <p id="details" aria-live="polite">点日期查看练习时长。</p>${report()}
+    <p class="sub">按实际练习时长点亮日期。切到后台或连续 90 秒没有操作会暂停计时，前台录音期间持续计时。更新前未记录的时长不补算。</p>`);
+  $('#prev').onclick=()=>calendar(new Date(year,month-1,1));
+  $('#next').onclick=()=>calendar(new Date(year,month+1,1));
+  on('[data-date]', b => { const key=b.dataset.date,t=sum(key,'studyMs'); $('#details').textContent=key+' · '+levels[rankDay(t)][0]+' · '+duration(t); });
+}
+
+const today = () => { const d = P.days[day()] = P.days[day()] || {}; return d[P.id] = d[P.id] || { nw: 0, rv: 0 }; };
+const sum = (d, k) => Object.values(P.days[d] || {}).reduce((s, x) => s + (x[k] || 0), 0);
+const bump = (k, n = 1) => { const t = today(); t[k] = (t[k] || 0) + n; save(); };
+const color = () => Object.values(P.days[day()] || {}).map(x => x.color).find(Boolean) || '';
+const key = w => w.toLowerCase();
+
+async function book(id) {
+  if (cache[id]) return cache[id];
+  const b = books.find(b => b.id === id); if (!b) return [];
+  return cache[id] = b.built ? (await seeds())[b.name] : (await Host.kv.get('book:' + id)) || [];
+}
+let _seed; const seeds = () => _seed = _seed || fetch('data/books.json').then(r => r.json());
+async function addBook(name, list, src) {
+  const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), old = books.find(b => !b.built && b.name === name);
+  const bid = old ? old.id : id; await Host.kv.set('book:' + bid, list); cache[bid] = list;
+  if (old) { old.n = list.length; old.src = src; old.rev=Date.now(); } else books.push({ id: bid, name, n: list.length, src, rev:Date.now() });
+  await Host.kv.set('books', books.filter(b => !b.built)); return bid;
+}
+function grade(w, g) {                                 // g: 2 会 / 1 模糊 / 0 不会 / 9 早就会了
+  const k = key(w), old = P.words[k], s = P.words[k] = old || { b: 0, ok: 0, ng: 0 };
+  if (!old) { if (g !== 9) bump('nw'); } else bump('rv');
+  if (g === 9) { s.k = 1; s.b = 7; s.d = '9999'; } else {
+    s.b = g === 2 ? Math.min(7, s.b + 1) : 1; s.d = day(STEP[s.b]); g === 2 ? s.ok++ : g === 0 ? s.ng++ : 0; delete s.k;
+  }
+  s.t = Date.now(); save();
+}
+async function plan(id, more) {                        // 今天这本书该学哪些
+  const list = await book(id), c = COLORS[color() || 'yellow'], t = day();
+  const due = list.filter(e => { const s = P.words[key(e.w)]; return s && s.d <= t; }).sort((a, b) => P.words[key(a.w)].d < P.words[key(b.w)].d ? -1 : 1);
+  const fresh = list.filter(e => !P.words[key(e.w)]);
+  if (more) return { due: due.slice(0, 20), fresh: due.length >= 20 ? [] : fresh.slice(0, 10) };
+  return { due: due.slice(0, Math.max(0, c[3] - sum(t, 'rv'))), fresh: fresh.slice(0, Math.max(0, c[2] - sum(t, 'nw'))), left: fresh.length };
+}
+
+/* ---------- 框架 ---------- */
+const TABS = { home: '今天', words: '单词', dict: '听写', scene: '场景', iv: '面试', companion: '陪伴', calendar: '打卡' };
+let leave = null, cur = 'home', keys = null;
+function show(html, o = {}) { if (leave) { const f = leave; leave = null; f(); } Host.stop(); keys = o.keys || null; tick();
+  main.innerHTML = html;
+  const wasPracticing = practicing;
+  practicing = !!main.querySelector('.stage,#spell,#sp,#ans,.scene,#pl,#reading');
+  if (practicing && !wasPracticing) activity();
+  if (!practicing && wasPracticing) save(); if (!o.stay) scrollTo(0, 0); }
+function nav(t) { cur = t; $('#nav').innerHTML = Object.entries(TABS).map(([k, v]) => `<button data-tab="${k}" ${k === t ? 'aria-current="page"' : ''}>${v}</button>`).join(''); }
+const go = t => { nav(t); ({ home, words, dict: dictation, scene: sceneList, iv: ivList, companion, calendar })[t](); };
+$('#nav').onclick = e => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); };
+const on = (sel, f) => main.querySelectorAll(sel).forEach(b => { b.onclick = e => f(b, e); });
+addEventListener('keydown', e => { if (!$('#dogNudge') && keys && !e.isComposing && !e.ctrlKey && !e.altKey && !e.metaKey) keys(e); });
+let backTo = 'home'; window.appBack = () => { if ($('#dogNudge')) { $('#dogNudge').remove(); return true; } if (main.dataset.deep) { main.dataset.deep = ''; go(cur); return true; } if (cur !== 'home') { go('home'); return true; } return false; };
+const deep = (html, o) => { show(html, o); main.dataset.deep = '1'; }, top = (html, o) => { show(html, o); main.dataset.deep = ''; };
+const backBtn = '<button class="txt" data-back>← 返回</button>', bindBack = () => on('[data-back]', () => go(cur));
+
+/* ---------- 今天 ---------- */
+let shelf=0;
+const shelves=['出国小常识','笑话与谜题','学术科普'];
+function companion(){
+  const cards=READINGS.filter(x=>x.group===shelf);
+  const unread=cards.filter(x=>!P.readCards?.[x.id]);
+  const pick=unread[0]||cards[new Date().getDate()%cards.length];
+  top(`<h1>陪伴学习</h1><p class="sub">和 harry 读一小篇 · 本栏已读 ${cards.length-unread.length} / ${cards.length}</p>
+    <div class="shelf">${shelves.map((t,i)=>`<button data-shelf="${i}" aria-pressed="${shelf===i}" class="${shelf===i?'on':''}">${t}</button>`).join('')}</div>
+    <button class="readPick" data-read="${pick.id}"><img src="harry.png" alt=""><span><small>${shelf===1?'来，猜一个':'推荐阅读'} · ${pick.tag}</small><br><b>${pick.title}</b><br>${pick.zh}</span></button>
+    <ul class="list card">${cards.map(x=>`<li><button class="item" data-read="${x.id}"><span class="grow"><small class="sub">${x.tag}</small><br><b>${x.zh}</b><br><span lang="en">${x.title}</span></span><span class="end">${P.readCards?.[x.id]?'已读':'›'}</span></button></li>`).join('')}</ul>`);
+  on('[data-shelf]',b=>{shelf=+b.dataset.shelf;companion();});
+  on('[data-read]',b=>readCard(READINGS.find(x=>x.id===b.dataset.read)));
+}
+function readCard(x){
+  const cards=READINGS.filter(c=>c.group===x.group);
+  const next=cards[(cards.indexOf(x)+1)%cards.length];
+  deep(`${backBtn}<p class="sub">${x.tag} · ${toks(x.text).length} 词</p><h1 lang="en">${x.title}</h1>
+    <p>${x.zh}</p><div class="row"><button id="readAloud">朗读</button><button id="readSlow">慢速</button><button id="silence">停止</button></div>
+    <article class="card" id="reading"><p lang="en" class="en">${x.text}</p>
+    <details><summary>看中文</summary><p>${x.translation}</p></details><p class="translation">${x.vocab}</p></article>
+    <section class="card"><b lang="en">${x.question}</b><details><summary>${shelf===1?'揭晓答案':'参考回答'}</summary><p>${x.answer}</p></details></section>
+    <details class="sub"><summary>来源与说明</summary><p>${x.credit}</p>${x.url?'<input aria-label="来源网址" readonly value="'+esc(x.url)+'"><button class="txt" id="copySource">复制网址</button>':''}</details>
+    <div class="row"><button id="readDone" class="pri" ${P.readCards?.[x.id]?'disabled':''}>${P.readCards?.[x.id]?'已读':'读完了'}</button><button id="readNext">下一篇</button></div>`);
+  bindBack();
+  $('#readAloud').onclick=()=>say(x.text,{dictation:true});
+  $('#readSlow').onclick=()=>say(x.text,{dictation:true,rate:.75});
+  $('#silence').onclick=()=>Host.stop();
+  if($('#copySource')) $('#copySource').onclick=async()=>{try{await navigator.clipboard.writeText(x.url);toast('网址已复制');}catch{main.querySelector('input').select();toast('请长按复制');}};
+  $('#readDone').onclick=e=>{
+    (P.readCards ||= {})[x.id]=day(); save();e.target.disabled=true;e.target.textContent='已读';toast('又读完一篇！今天多知道了一点。');
+  };
+  $('#readNext').onclick=()=>readCard(next);
+}
+async function home() {
+  const c = color(), t = day(), ph = PHASES.find(p => t >= p[0] && t <= p[1]) || (t < PHASES[0][0] ? PHASES[0] : PHASES[PHASES.length - 1]);
+  const id = curBook(), b = books.find(b => b.id === id), pl = b ? await plan(id) : { due: [], fresh: [] }, n = pl.due.length + pl.fresh.length;
+  const known = Object.values(P.words).filter(s => s.k).length, learn = Object.values(P.words).filter(s => !s.k);
+  const wk = [...Array(7)].map((_, i) => day(-i)), did = wk.filter(d => ['nw', 'rv', 'dt', 'sc', 'iv', 'studyMs'].some(k => sum(d, k))).length;
+  const what = c ? '今天的目标是'+COLORS[c][1]+'。单词、听写和口语都计时。' : '选择今天的目标，打卡颜色按实际练习时间计算。';
+  top(`<h1>今天的练习目标</h1><button class="txt" data-t="calendar">已练 ${duration(sum(t,'studyMs'))} · ${levels[rankDay(sum(t,'studyMs'))][0]}　查看打卡 ›</button><p class="sub">${ph[2]} · ${ph[3]}</p>
+  <div class="days">${Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" class="${c === k ? 'on' : ''}" aria-pressed="${c === k}" style="--c:var(${v[4]})">${v[0]}<small>${v[1]}</small></button>`).join('')}</div>
+  <div class="card"><p>${what}</p><div class="row"><button class="pri" data-go>${n ? `单词 ${n} 个` : '今天的单词做完了'}</button><button data-t="dict">听写 5 句</button><button data-t="scene">场景口语</button><button data-t="iv">英文面试</button></div>
+  ${b ? `<p class="sub">当前单词书：${esc(b.name)}。新词 ${pl.fresh.length}，复习 ${pl.due.length}。积压的旧词不会一次全推给你。</p>` : ''}</div>
+  <h2>最近七天</h2><div class="stat"><div><b>${did}</b><span>天有练习</span></div><div><b>${wk.reduce((s, d) => s + sum(d, 'nw'), 0)}</b><span>新学的词</span></div><div><b>${learn.filter(s => s.b >= 4).length}</b><span>已记牢的词</span></div><div><b>${known}</b><span>本来就会</span></div><div><b>${wk.reduce((s, d) => s + sum(d, 'dt'), 0)}</b><span>听写句子</span></div><div><b>${wk.reduce((s, d) => s + sum(d, 'sc') + sum(d, 'iv'), 0)}</b><span>口语段数</span></div></div>
+  <h2>设置与进度</h2><div class="card"><label class="row">朗读语速 <select id="rate" style="width:auto">${[[.75, '慢'], [.9, '稍慢'], [1, '正常'], [1.15, '稍快']].map(([v, n]) => `<option value="${v}" ${P.set.rate == v ? 'selected' : ''}>${n}</option>`).join('')}</select><button class="txt" id="try">试听</button></label>
+  <div class="row"><button id="out">导出进度</button><button id="in">导入进度</button></div><p class="sub">${Host.android ? '导出后可发到电脑' : '导出后可用微信或数据线传到手机'}，在另一边点“导入进度”。同一个词以最近一次练习为准，不会互相覆盖。</p></div>`);
+  on('[data-c]', x => { today().color = x.dataset.c; for (const v of Object.values(P.days[t])) v.color = x.dataset.c; save(); home(); });
+  on('[data-go]', () => { nav('words'); n ? study(id) : words(); }); on('[data-t]', x => go(x.dataset.t));
+  wifiPanel();
+  $('#rate').onchange = e => { P.set.rate = +e.target.value; save(); }; $('#try').onclick = () => say('The library closes at half past nine.');
+  $('#out').onclick = () => Host.save('雅思进度_' + day() + '.json', JSON.stringify({ kind: 'ielts-progress', prog: P, books: null })); $('#in').onclick = () => pickFile('.json,application/json,application/octet-stream', fs => importProgress(fs[0]));
+}
+// The PC waits for an authenticated request. The phone initiates every exchange.
+let wifiOn=false, wifiBusy=false, wifiText='未配对', polling=false, wifiEpoch=0;
+function wifiState(text) {
+  wifiText=text;
+  if ($('#wifiStatus')) $('#wifiStatus').textContent=text;
+  if ($('#wifiOff')) $('#wifiOff').hidden=!wifiOn;
+  if ($('#wifiNow')) $('#wifiNow').hidden=!wifiOn;
+}
+async function wifiCall(action,body={}) {
+  if (Host.android) return Host.wifi(action,typeof body==='string'?body:JSON.stringify(body));
+  const result=await fetch('/wifi/'+action,{method:'POST',headers:{'X-App':'1'},body:JSON.stringify(body)});
+  if (!result.ok) throw Error('请确认电脑端已重启、Wi-Fi 已连接且端口 18778 可用');
+  return result.json();
+}
+async function snapshot() {
+  const own=[];
+  for(const b of books.filter(b=>!b.built)) own.push({id:b.id,name:b.name,rev:b.rev||0,list:await book(b.id)});
+  const {id,days,words,sceneStudy,sents,readCards,removedBooks,clearSents,ivTime}=P;
+  return {version:1,prog:{id,days,words,sceneStudy,sents,readCards,removedBooks,clearSents,ivTime,set:{iv:P.set.iv}},own};
+}
+function syncExtras(q){
+  P.readCards={...q.readCards,...P.readCards};
+  P.set.iv ||= {}; P.ivTime ||= {};
+  for(const [id,count] of Object.entries(q.set?.iv||{})){
+    if(!/^\d+$/.test(id)) continue;
+    const t=q.ivTime?.[id]||0;
+    if(P.set.iv[id]===undefined || t>(P.ivTime[id]||0)) { P.set.iv[id]=count; P.ivTime[id]=t; }
+  }
+}
+async function receiveSync(data){
+  if (data.version!==1 || !data.prog?.id || !Array.isArray(data.own)) throw Error('请更新两端软件');
+  const q=data.prog;
+  if (q.id===P.id) throw Error('设备标识重复，未合并');
+  if ((q.clearSents||0)>(P.clearSents||0)) { P.sents=[]; P.clearSents=q.clearSents; }
+  if ((q.clearSents||0)<(P.clearSents||0)) q.sents=[];
+  mergeProgress(q);
+  P.removedBooks ||= {};
+  let changed=false;
+  for (const [id,t] of Object.entries(q.removedBooks||{})){
+    if(!/^b[a-z0-9]+$/.test(id)) continue;
+    P.removedBooks[id]=Math.max(t,P.removedBooks[id]||0);
+    const old=books.find(b=>b.id===id&&!b.built);
+    if(old && (old.rev||0)<=t) {books=books.filter(b=>b!==old); changed=true;}
+  }
+  for(const item of data.own){
+    if(!/^b[a-z0-9]+$/.test(item.id)||!Array.isArray(item.list)||typeof item.name!=='string') continue;
+    const old=books.find(b=>b.id===item.id);
+    if((old && (old.rev||0)>=item.rev) || (P.removedBooks[item.id]||-1)>=item.rev) continue;
+    await Host.kv.set('book:'+item.id,item.list);
+    cache[item.id]=item.list;
+    const meta={name:item.name,id:item.id,n:item.list.length,rev:item.rev};
+    if(old) Object.assign(old,meta); else books.push(meta);
+    changed=true;
+  }
+  if(changed) await Host.kv.set('books',books.filter(b=>!b.built));
+  await flush();
+}
+function synced(){
+  wifiState('已同步 · '+new Date().toLocaleTimeString('zh-CN',{hour12:false}));
+  if($('#wifiCode')) $('#wifiCode').replaceChildren();
+  if(cur==='home' && $('.days') && !$('#wifiInput:focus') && !$('#wifiInput')?.value && !main.querySelector('details[open]')) home();
+}
+async function pcLoop(){
+  if(polling) return;
+  polling=true;
+  while(wifiOn){
+    try{
+      const req=await wifiCall('poll');
+      if(!wifiOn) break;
+      if(!req.id) { await new Promise(r=>setTimeout(r,500)); continue; }
+      await receiveSync(req.data);
+      const ack=await wifiCall('finish',{id:req.id,data:await snapshot()});
+      if(ack.ok) synced();
+    }catch(e){wifiState('等待重连 · '+e.message);await new Promise(r=>setTimeout(r,4000));}
+  }
+  polling=false;
+}
+async function phoneSync(){
+  if(!wifiOn || wifiBusy || document.hidden) return;
+  wifiBusy=true;
+  const epoch=wifiEpoch;
+  try {
+    wifiState('正在同步…');
+    const data=await wifiCall('exchange',await snapshot());
+    if(epoch!==wifiEpoch) return;
+    await receiveSync(data);
+    synced();
+  } catch(e) { if(epoch===wifiEpoch) wifiState('本机进度已保留 · '+e.message); }
+  finally {wifiBusy=false;}
+}
+window.pairComputer=async raw=>{
+  const code=raw.trim(), match=/^harrydaycommunity:\/\/pair\/(\d{1,3}(?:\.\d{1,3}){3})\/[a-f0-9]{64}\/[a-f0-9]{32}$/.exec(code);
+  if(!match || !Host.android) return toast('请复制电脑上完整的配对链接');
+  $('#dogNudge')?.remove();
+  if(!confirm('只配对你自己的电脑。确认地址 '+match[1]+' 与电脑显示一致？确认后双方会自动交换学习记录与自定义词书。')) return;
+  try{
+    wifiEpoch++;
+    await wifiCall('pair',code);
+    wifiOn=true;
+    if($('#wifiInput')) $('#wifiInput').value='';
+    toast('电脑配对成功');
+    phoneSync();
+  }catch(e){wifiState(e.message);toast(e.message);}
+};
+function wifiPanel(){
+  if(!Host.pc && !Host.android) return;
+  const panel=document.createElement('section');
+  panel.className='card';
+  panel.innerHTML=`<b>Wi-Fi 同步</b><p id="wifiStatus" class="sub" role="status"></p>
+    <div class="row">${Host.android?'<button id="wifiNow">立即同步</button>':'<button id="wifiPair">配对手机</button>'}<button id="wifiOff" class="txt">解除配对</button></div>
+    ${Host.android?'<details><summary>连接电脑</summary><p>电脑首页点“配对手机”，用手机系统扫一扫打开二维码。也可在下方粘贴配对链接。</p><input id="wifiInput" aria-label="配对链接" type="password" autocomplete="off"><button id="wifiPaste">确认配对</button></details>':'<div id="wifiCode"></div>'}
+    <p class="sub">两端打开并连接同一可信 Wi-Fi。自动同步进度与自建词书，不传图片和录音。电脑地址变化后重新配对。</p>`;
+  $('#out').closest('.card').before(panel);
+  wifiState(wifiText);
+  $('#wifiOff').onclick=async()=>{
+    if(!confirm('停止本机同步？保留已合并的记录。')) return;
+    try{wifiEpoch++; await wifiCall('off'); wifiOn=false; wifiState('已解除配对'); $('#wifiCode')?.replaceChildren();}
+    catch(e){toast(e.message);}
+  };
+  if(Host.android){
+    $('#wifiNow').onclick=phoneSync;
+    $('#wifiPaste').onclick=()=>pairComputer($('#wifiInput').value);
+  }else $('#wifiPair').onclick=()=>showPair('');
+}
+async function showPair(ip){
+  try{
+    const r=await wifiCall('pair',{ip});
+    wifiOn=true;pcLoop();wifiState('等待扫码 · 5 分钟内有效');
+    const box=$('#wifiCode'); if(!box) return;
+    box.innerHTML='<p>请选择 WLAN 地址，在可信的家庭 Wi-Fi 下将 Windows 网络配置设为“专用”。用手机系统扫一扫并核对地址。二维码请勿分享。</p><select aria-label="电脑地址"></select><canvas style="display:block;width:min(100%,290px);margin:12px auto"></canvas><details><summary>扫码不便？复制配对链接</summary><textarea readonly></textarea></details>';
+    const sel=box.querySelector('select');
+    for(const addr of r.ips) sel.add(new Option(r.labels[addr]+' · '+addr,addr));
+    sel.value=ip||r.ips[0];sel.onchange=()=>showPair(sel.value);
+    box.querySelector('textarea').value=r.code;
+    const cv=box.querySelector('canvas'),ctx=cv.getContext('2d');
+    cv.width=cv.height=(r.qr.length+8)*6;cv.hidden=!r.qr.length;
+    ctx.fillStyle='white';ctx.fillRect(0,0,cv.width,cv.height);ctx.fillStyle='black';
+    r.qr.forEach((row,y)=>row.forEach((dark,x)=>{if(dark)ctx.fillRect((x+4)*6,(y+4)*6,6,6);}));
+    setTimeout(()=>{if(cv.isConnected){box.replaceChildren();wifiState('二维码已到期，请重新生成');}},300000);
+  }catch(e){toast(e.message);}
+}
+async function startWifi(){
+  if(!Host.pc && !(Host.android && window.Native.wifi)) return;
+  try{
+    const state=await wifiCall('status');
+    wifiOn=!!(state.on||state.paired);
+    if(wifiOn) wifiState('等待另一台设备连接');
+    if(Host.pc) pcLoop();
+    else {
+      phoneSync();
+      setInterval(phoneSync,30000);
+      document.addEventListener('visibilitychange',()=>{if(!document.hidden)phoneSync();});
+    }
+  }catch(e){wifiState(e.message);}
+}
+
+function mergeProgress(q){ let n=0;
+    for (const [k, s] of Object.entries(q.words)) if (!P.words[k] || (s.t || 0) > (P.words[k].t || 0)) { P.words[k] = s; n++; }
+    for (const [d, v] of Object.entries(q.days)) {
+      const merged = Object.assign({}, v, P.days[d]);
+      for (const [id, info] of Object.entries(v)) {
+        if ((info.tenths||0) > (merged[id].tenths||0)) { merged[id].attempts=info.attempts; merged[id].tenths=info.tenths; }
+        if (Number.isFinite(info.studyMs)) merged[id].studyMs = Math.max(merged[id].studyMs || 0, info.studyMs);
+      }
+      for (const [id,info] of Object.entries(v)) {
+        for(const k of ['nw','rv','dt','sc','iv']) if(info[k]) merged[id][k]=Math.max(merged[id][k]||0,info[k]);
+        if(info.attempts) merged[id].attempts={...info.attempts,...merged[id].attempts};
+      }
+      P.days[d] = merged;
+    }
+    P.sceneStudy ||= {};
+    for (const lesson of [...PICS,...TASKS.map(roleLesson)]) {
+      const incoming=q.sceneStudy?.[lesson.id];
+      if (!Array.isArray(incoming?.words)) continue;
+      const local=P.sceneStudy[lesson.id] ||= {words:[],line:0};
+      local.words=sceneWords(lesson).map(w=>w[0]).filter(w=>local.words.includes(w)||incoming.words.includes(w));
+      if (Number.isInteger(incoming.line)) local.line=Math.min((lesson.lines || sceneLines[lesson.id]).length,Math.max(local.line,incoming.line));
+    }
+    P.sents = Array.from(new Set([...(P.sents || []), ...(q.sents || [])]));
+    syncExtras(q); return n;
+}
+async function importProgress(f) {
+  try {
+    const o = JSON.parse(await f.text()); if (o.kind !== 'ielts-progress') throw 0; const q = o.prog; let n = 0;
+    n=mergeProgress(q); await flush(); toast(`已合并，更新了 ${n} 个词`); home();
+  } catch (e) { toast('这不是本应用导出的进度文件'); }
+}
+function pickFile(accept, f, cam) { const i = $('#file'); i.value = ''; i.accept = accept; cam ? i.setAttribute('capture', 'environment') : i.removeAttribute('capture'); i.onchange = () => i.files.length && f(Array.from(i.files)); i.click(); }
+
+/* ---------- 单词 ---------- */
+const curBook = () => books.some(b => b.id === P.set.book) ? P.set.book : (books[0] || {}).id;
+async function words() {
+  const id = curBook(), rows = [];
+  for (const b of books) { const l = await book(b.id); rows.push([b, l.filter(e => P.words[key(e.w)]).length]); }
+  const list = await book(id), pl = await plan(id), M = P.set.mode || 'card';
+  top(`<h1>单词</h1><div class="seg" role="group" aria-label="练习方式">${[['card', '认词'], ['hear', '听音拼写'], ['type', '看中文打字']].map(([k, n]) => `<button data-m="${k}" class="${M === k ? 'on' : ''}" aria-pressed="${M === k}">${n}</button>`).join('')}</div>
+  <div class="card"><div class="row sp"><div class="grow"><b>${esc((books.find(b => b.id === id) || {}).name || '还没有单词书')}</b><p class="sub">今天新词 ${pl.fresh.length}，复习 ${pl.due.length}，还没学 ${pl.left || 0}</p></div><button class="pri" id="start" ${pl.due.length + pl.fresh.length ? '' : 'disabled'}>开始</button></div>
+  <div class="row"><button id="more">再来 10 个</button><button id="sift">快速筛掉会的词</button><button id="see">浏览词表</button></div></div>
+  <h2>单词书</h2><ul class="list card">${rows.map(([b, n]) => `<li class="row"><button class="item grow" data-b="${b.id}"><span class="grow">${b.id === id ? '<b>● ' : '<b>'}${esc(b.name)}</b></span><span class="end">${n} / ${b.n}</span></button>${b.built ? '' : `<button class="txt" data-del="${b.id}" aria-label="删除 ${esc(b.name)}">删除</button>`}</li>`).join('')}</ul>
+  <h2>放进新的内容</h2><div class="drop" id="drop"><div class="row" style="justify-content:center"><button class="pri" id="addb">放入单词书</button><button id="adde">从做过的题提词</button>${Host.android ? '<button id="cam">拍题目</button>' : ''}</div>
+  <p class="sub">单词书可以是 PDF、Word（docx）、Excel、CSV、TXT 或图片，只有英文也行，会自动补音标和释义。${Host.pc ? '也可以把文件拖到这里，或放进“单词书”文件夹再重新打开。' : '微信里的文件可以选“用其他应用打开”，再选 harry day。'}</p></div>`);
+  on('[data-m]', x => { P.set.mode = x.dataset.m; save(); words(); }); on('[data-b]', x => { P.set.book = x.dataset.b; save(); words(); });
+  on('[data-del]', async x => { const b = books.find(b => b.id === x.dataset.del); if (!confirm(`删除“${b.name}”？已学的进度会保留。`)) return; (P.removedBooks ||= {})[b.id]=Date.now(); save(); books = books.filter(y => y !== b); await Host.kv.del('book:' + b.id); await Host.kv.set('books', books.filter(b => !b.built)); if (b.src) { P.set.skip = (P.set.skip || []).concat(b.src); save(); } words(); });
+  $('#start').onclick = () => study(id); $('#more').onclick = () => study(id, true); $('#sift').onclick = () => sift(id); $('#see').onclick = () => browse(id);
+  const acc = '.pdf,.docx,.xlsx,.csv,.tsv,.txt,.md,image/*'; $('#addb').onclick = () => pickFile(acc, importBooks); $('#adde').onclick = () => pickFile(acc, importExam); if ($('#cam')) $('#cam').onclick = () => pickFile('image/*', importExam, true);
+  const d = $('#drop'); d.ondragover = e => { e.preventDefault(); d.classList.add('over'); }; d.ondragleave = () => d.classList.remove('over');
+  d.ondrop = e => { e.preventDefault(); d.classList.remove('over'); const f = Array.from(e.dataTransfer.files); if (f.length) askKind(f); };
+}
+const askKind = f => { deep(`${backBtn}<h1>${esc(f.map(x => x.name).join('、'))}</h1><p>这是什么？</p><div class="row"><button class="pri" id="k1">单词书</button><button id="k2">做过的题，提取生词</button></div>`); bindBack(); $('#k1').onclick = () => importBooks(f); $('#k2').onclick = () => importExam(f); };
+document.addEventListener('paste', e => { const f = Array.from(e.clipboardData.files || []); if (f.length && !/TEXTAREA|INPUT/.test(document.activeElement.tagName)) { nav('words'); importExam(f); } });
+addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => e.preventDefault());
+
+const bytes = async f => new Uint8Array(await f.arrayBuffer());
+/* 逐页进度；可以随时停下 */
+function progress(title) {
+  deep(`<h1>${esc(title)}</h1><p id="pg">正在读取…</p><div class="bar"><i style="width:0"></i></div><p class="sub">扫描版和照片需要识别文字，每页要几秒。</p><button id="stopit">停下</button>`);
+  let dead = false; leave = () => { dead = true; }; $('#stopit').onclick = () => go('words');
+  return async (i, n) => { if (dead) throw new Error('已停下'); $('#pg').textContent = `第 ${i} 页，共 ${n} 页`; $('.bar i').style.width = i / n * 100 + '%'; await new Promise(r => setTimeout(r)); };
+}
+async function importBooks(files) {
+  let last = '', msg = [];
+  for (const f of files) {
+    try {
+      const l = await Parse.readBook(f.name, await bytes(f), progress(f.name)); if (!l.length) throw new Error('没找到单词');
+      last = await addBook(f.name.replace(/\.[^.]+$/, ''), l); msg.push(`${f.name}：${l.length} 个词`);
+    } catch (e) { if (e.message === '已停下') return; msg.push(`${f.name}：${e.message}`); }
+  }
+  if (last) { P.set.book = last; save(); } leave = null; toast(msg.join('；')); nav('words'); await words();
+}
+async function importExam(files) {
+  let text = '', bad = [];
+  for (const f of files) try { text += '\n\n' + await Parse.readText(f.name || '截图.png', await bytes(f), progress(f.name || '截图')); } catch (e) { if (e.message === '已停下') return; bad.push(`${f.name}：${e.message}`); }
+  leave = null; if (bad.length) toast(bad.join('；'));
+  const w = Parse.examWords(text), ss = Parse.sentences(text), name = '题目_' + (files[0].name || '截图').replace(/\.[^.]+$/, '') + (files.length > 1 ? ' 等' : '');
+  if (!w.length) { deep(`${backBtn}<h1>没有找到英文单词</h1><p>${esc(bad.join('；')) || '照片尽量拍正、光线均匀，再试一次。'}</p>`); return bindBack(); }
+  w.forEach(e => { if (P.words[key(e.w)]) { e.pick = false; e.seen = 1; } });
+  let lv = '全部'; const draw = () => {
+    deep(`${backBtn}<h1>选出要记的词</h1><p class="sub">已帮你勾上考纲里较难的词，太基础的没勾。改好后保存成单词书。</p><label>名称<input type="text" id="nm" value="${esc(name)}"></label>
+    <div class="seg">${['全部', '雅思', '考纲', '超纲', '基础'].map(l => `<button data-l="${l}" class="${lv === l ? 'on' : ''}">${l} ${l === '全部' ? w.length : w.filter(e => e.level === l).length}</button>`).join('')}</div>
+    <div class="card">${w.map((e, i) => lv !== '全部' && e.level !== lv ? '' : `<label class="pick"><input type="checkbox" data-i="${i}" ${e.pick ? 'checked' : ''}><span><b class="en">${esc(e.w)}</b> <span class="tag">${e.level}</span>${e.seen ? ' <span class="tag">学过</span>' : ''}${e.n > 1 ? ` <span class="sub">出现 ${e.n} 次</span>` : ''}<br><span class="sub">${esc(e.zh.slice(0, 70))}</span></span></label>`).join('')}</div>
+    ${ss.length ? `<label class="pick"><input type="checkbox" id="ss" checked><span>把文中 ${ss.length} 个完整句子加入听写</span></label>` : ''}
+    <div class="row"><button class="pri" id="keep"></button><button id="test">保存并打字测试</button></div>`);
+    bindBack(); const cnt = () => { $('#keep').textContent = `保存 ${w.filter(e => e.pick).length} 个词`; }; cnt();
+    main.querySelectorAll('[data-i]').forEach(c => c.onchange = () => { w[c.dataset.i].pick = c.checked; cnt(); }); let nm = $('#nm'); nm.onchange = () => {};
+    on('[data-l]', x => { lv = x.dataset.l; draw(); });
+    const keep = async () => { const l = w.filter(e => e.pick).map(e => ({ w: e.w, zh: e.zh, p: e.p, syn: '', s: e.s })); if (!l.length) { toast('还没勾选单词'); return ''; } if ($('#ss') && $('#ss').checked) { P.sents = Array.from(new Set([...(P.sents || []), ...ss])); } const id = await addBook(nm.value.trim() || name, l); P.set.book = id; save(); return id; };
+    $('#keep').onclick = async () => { if (await keep()) { nav('words'); words(); toast('已保存'); } }; $('#test').onclick = async () => { const id = await keep(); if (id) { nav('words'); run((await book(id)).slice(0, 200), 'type'); } };
+  }; nav('words'); draw();
+}
+async function browse(id) {
+  const l = await book(id), b = books.find(b => b.id === id); let q = '';
+  deep(`${backBtn}<h1>${esc(b.name)}</h1><input type="text" id="q" placeholder="搜英文或中文" aria-label="搜索"><ul class="list card" id="ls"></ul>`); bindBack();
+  const draw = () => { const r = l.filter(e => !q || e.w.toLowerCase().includes(q) || e.zh.includes(q)); $('#ls').innerHTML = r.slice(0, 300).map(e => { const s = P.words[key(e.w)]; return `<li><button class="item" data-s="${esc(e.w)}"><span class="grow"><b class="en">${esc(e.w)}</b> <span class="ph sub">${esc(e.p)}</span><br><span class="sub">${esc(e.zh)}${e.syn ? ' ≈ ' + esc(e.syn) : ''}</span></span><span class="end">${s ? s.k ? '已会' : s.b >= 4 ? '记牢' : '在学' : ''}</span></button></li>`; }).join('') + (r.length > 300 ? `<li class="sub">还有 ${r.length - 300} 个，搜索可缩小范围</li>` : ''); on('[data-s]', x => say(x.dataset.s)); }; draw();
+  $('#q').oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); };
+}
+/* 快速筛词：只回答会不会，会的以后不再出现 */
+async function sift(id) {
+  const l = (await book(id)).filter(e => !P.words[key(e.w)]); let i = 0, k = 0; const skipped = [];
+  const step = () => {
+    if (i >= l.length) { deep(`${backBtn}<h1>这本书筛完了</h1><p>标出会的词 ${k} 个。</p>`); return bindBack(); }
+    const e = l[i]; deep(`${backBtn}<h1>快速筛词</h1><p class="sub">一看就知道意思也会拼，才算会。还剩 ${l.length - i} 个，已筛掉 ${k} 个。</p><div class="card stage"><p class="word">${esc(e.w)}</p><p class="ph">${esc(e.p)}</p><p class="zh" id="z" hidden>${esc(e.zh || '≈ ' + e.syn)}</p></div><div class="three"><button id="a0">不会，留着学</button><button id="a1">看释义</button><button class="pri" id="a2">会</button></div>${i ? '<button class="txt" id="un">撤回上一个</button>' : ''}`,
+      { keys: v => { if (v.key === 'ArrowLeft' || v.key === '1') $('#a0').click(); else if (v.key === 'ArrowRight' || v.key === '3') $('#a2').click(); else if (v.key === ' ') { v.preventDefault(); $('#z').hidden = false; } } });
+    bindBack(); $('#a0').onclick = () => { skipped.push(0); i++; step(); }; $('#a1').onclick = () => { $('#z').hidden = false; }; $('#a2').onclick = () => { grade(e.w, 9); skipped.push(1); k++; i++; step(); };
+    if ($('#un')) $('#un').onclick = () => { i--; if (skipped.pop()) { delete P.words[key(l[i].w)]; k--; save(); } step(); };
+  }; step();
+}
+async function study(id, more) { const p = await plan(id, more), q = []; const a = p.due.slice(), b = p.fresh.slice(); while (a.length || b.length) { q.push(...a.splice(0, 2)); q.push(...b.splice(0, 1)); } q.length ? run(q, P.set.mode || 'card') : toast('没有可学的词了'); }
+const norm = s => s.toLowerCase().replace(/[’‘]/g, "'").replace(/\(.*?\)/g, ' ').replace(/[-–]/g, ' ').replace(/[^a-z' ]/g, ' ').replace(/\s+/g, ' ').trim();
+const answers = w => { const a = [norm(w)]; if (w.includes('/')) a.push(...w.split('/').map(norm)); return a.filter(Boolean); };
+const mask = w => w.replace(/[A-Za-z]+/g, m => m[0] + ' _'.repeat(m.length - 1)).replace(/ (?=[A-Za-z])/g, '   ');
+/* 一组单词：card 认词 / hear 听写 / type 看中文打字。答错的词隔几个再出现，直到答对；只有第一次作答计入进度 */
+function run(queue, mode) {
+  const total = queue.length, wrong = [], q = queue.map(e => ({ e, first: true })); let done = 0;
+  const next = () => {
+    if (!q.length) return finish(); const it = q.shift(), e = it.e, zh = e.zh || (e.syn ? '≈ ' + e.syn : '（没有释义，听音拼写）');
+    const head = `${backBtn}<div class="bar" role="progressbar" aria-valuenow="${done}" aria-valuemax="${total}"><i style="width:${done / total * 100}%"></i></div>`;
+    const info = `<p class="ph">${esc(e.p)}</p><p class="zh">${esc(zh)}</p>${e.syn && e.zh ? `<p class="sub">≈ ${esc(e.syn)}</p>` : ''}${e.s ? `<p class="en sub">${esc(e.s)}</p>` : ''}`;
+    const settle = g => { if (mode === 'card') reward('R','card:'+e.w,g===2); if (it.first) { grade(e.w, g); if (g < 2) wrong.push(e); } if (g === 0) q.splice(Math.min(4, q.length), 0, { e, first: false }); else done++; next(); };
+    if (mode === 'card') {
+      const isNew = !P.words[key(e.w)];
+      deep(`${head}<div class="card stage"><p class="word">${esc(e.w)}</p><div id="inf" hidden>${info}</div><p><button id="sp">🔊 再听</button></p></div><div id="act"><button class="pri" id="rev" style="width:100%">看释义</button></div>${isNew ? '<button class="txt" id="kn">早就会了，不再出现</button>' : ''}`,
+        { keys: v => { if (v.key === ' ' || v.key === 'Enter') { v.preventDefault(); $('#rev') ? $('#rev').click() : say(e.w); } else if (!$('#rev') && '123'.includes(v.key)) settle(+v.key - 1); } });
+      say(e.w); $('#sp').onclick = () => say(e.w); if ($('#kn')) $('#kn').onclick = () => { grade(e.w, 9); done++; next(); };
+      $('#rev').onclick = () => { $('#inf').hidden = false; $('#act').innerHTML = '<div class="three"><button data-g="0">不会</button><button data-g="1">模糊</button><button class="pri" data-g="2">会</button></div>'; on('[data-g]', x => settle(+x.dataset.g)); };
+    } else {
+      let hint = false, tried = ''; const hear = mode === 'hear' || !(e.zh || e.syn);
+      deep(`${head}<div class="card stage">${hear ? '<p class="sub">听读音，把词打出来</p>' : `<p class="zh">${esc(zh)}</p>`}<p><button id="sp">🔊 ${hear ? '再听一遍' : '听读音'}</button></p><input class="type" type="text" id="in" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" lang="en" aria-label="输入英文"><p id="msg" class="sub" aria-live="polite">&nbsp;</p></div><div class="row"><button class="pri grow" id="ok">确定</button><button id="hi">提示</button><button id="no">不会</button></div>`);
+      const inp = $('#in'), msg = $('#msg'); inp.focus(); if (hear) say(e.w);
+      $('#sp').onclick = () => { if (!hear) hint = true; say(e.w); inp.focus(); }; $('#hi').onclick = () => { hint = true; msg.textContent = mask(e.w); inp.focus(); };
+      const awardWord = ok => reward(hear?'L':'W','word:'+e.w,ok,Number(ok),hint);
+      const reveal = g => { if (inp.disabled) return; inp.disabled = true; msg.className = ''; msg.innerHTML = `${g ? '<b class="good">对了</b>' : `<b class="bad">正确写法</b>`}<br><span class="word" style="font-size:30px">${esc(e.w)}</span>${info}`; if (!hear || !g) say(e.w); main.lastElementChild.innerHTML = '<button class="pri grow" id="nx">下一个</button>'; $('#nx').onclick = () => settle(g); $('#nx').focus(); };
+      const check = () => { const v = norm(inp.value); if (!v || v === tried) return; if (answers(e.w).includes(v)) { awardWord(true); inp.classList.add('good'); return reveal(hint || tried ? 1 : 2); }
+        if (!hear && e.syn && e.syn.split(',').map(norm).includes(v)) { msg.textContent = '意思对，不过这里要的是另一个词：' + mask(e.w); inp.select(); return; }
+        awardWord(false); inp.classList.add('bad'); if (tried) return reveal(0); tried = v; msg.innerHTML = `<span class="bad">拼写不对，再试一次</span> ${esc(mask(e.w))}`; inp.select(); };
+      $('#ok').onclick = check; $('#no').onclick = () => { awardWord(false); reveal(0); }; inp.onkeydown = v => { if (v.isComposing) return; if (v.key === 'Enter') { v.preventDefault(); v.stopPropagation(); check(); } else if (v.key === 'Tab' && !v.shiftKey) { v.preventDefault(); $('#sp').click(); } };
+    }
+    bindBack();
+  };
+  const finish = () => { deep(`<h1>这一组完成了</h1><p>${total} 个词，一次就对 ${total - wrong.length} 个。</p>${wrong.length ? `<h2>还不熟的词</h2><ul class="list card">${wrong.map(e => `<li><button class="item" data-s="${esc(e.w)}"><span class="grow"><b class="en">${esc(e.w)}</b><br><span class="sub">${esc(e.zh)}</span></span></button></li>`).join('')}</ul>` : ''}<div class="row"><button class="pri" data-back>回到单词</button>${wrong.length && mode === 'card' ? '<button id="re">把这些词打一遍</button>' : ''}</div>`); bindBack(); on('[data-s]', x => say(x.dataset.s)); if ($('#re')) $('#re').onclick = () => run(wrong, 'type'); };
+  next();
+}
+
+/* ---------- 句子听写 ---------- */
+function dictation() {
+  const mine = P.sents || [];
+  top(`<h1>句子听写</h1><p class="sub">听一句，打一句。标点和大小写不算错。</p><ul class="list card">${[1, 2, 3].map(l => `<li><button class="item" data-l="${l}"><b>${LEVELS[l]}</b><span class="end">${SENTS.filter(s => s[0] === l).length} 句</span></button></li>`).join('')}<li><button class="item" data-l="9" ${mine.length ? '' : 'disabled'}><b>我的句子</b><span class="end">${mine.length} 句</span></button></li></ul>
+  <details><summary>加入自己的句子</summary><textarea id="ta" placeholder="每行一句英文"></textarea><div class="row"><button class="pri" id="ad">加入</button><button id="fi">从文件提取</button>${mine.length ? '<button id="cl">清空我的句子</button>' : ''}</div></details>`);
+  on('[data-l]', x => { const l = +x.dataset.l, a = l === 9 ? mine.slice() : SENTS.filter(s => s[0] === l).map(s => s[1]); a.sort(() => Math.random() - .5); dictRun(a.slice(0, 5)); });
+  const add = a => { const n = a.filter(s => !mine.includes(s)); P.sents = mine.concat(n); save(); toast(`加入 ${n.length} 句`); dictation(); };
+  $('#ad').onclick = () => { const a = $('#ta').value.split('\n').map(s => s.trim()).filter(s => /[A-Za-z]/.test(s)); a.length && add(a); };
+  $('#fi').onclick = () => pickFile('.pdf,.docx,.txt,.md,image/*', async fs => { let a = []; try { for (const f of fs) a.push(...Parse.sentences(await Parse.readText(f.name, await bytes(f), progress(f.name)))); } catch (e) { leave = null; go('dict'); return toast(e.message); } leave = null; a.length ? add(a) : (toast('没找到完整的英文句子'), dictation()); });
+  if ($('#cl')) $('#cl').onclick = () => { if (confirm('清空自己加入的句子？')) { P.clearSents=Date.now(); P.sents = []; save(); dictation(); } };
+}
+const toks = s => s.toLowerCase().replace(/[’‘]/g, "'").replace(/[-–—]/g, ' ').replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter(Boolean);
+/* 逐词对齐（最长公共子序列），返回 [词, 状态] */
+function diff(ref, got) {
+  const a = toks(ref), b = toks(got), n = a.length, m = b.length, t = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i][j] = a[i] === b[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
+  const o = []; let i = 0, j = 0; while (i < n || j < m) { if (i < n && j < m && a[i] === b[j]) { o.push([a[i], 'ok']); i++; j++; } else if (j < m && (i === n || t[i][j + 1] >= t[i + 1][j])) o.push([b[j++], 'extra']); else o.push([a[i++], 'miss']); }
+  return { o, hit: t[0][0], n };
+}
+function dictRun(list, scene) {
+  let i = scene?.start || 0; const res = [], miss = {};
+  const step = () => {
+    if (i >= list.length && scene) { bump("dt", list.length); toast('听写完成！试着把刚练的表达说出来。'); return scene.finish(); }
+    if (i >= list.length) { bump('dt', list.length); const h = res.reduce((s, r) => s + r.hit, 0), n = res.reduce((s, r) => s + r.n, 0); const ws = Object.keys(miss).filter(w => w.length > 3 && Parse.look(w));
+      deep(`<h1>听对 ${Math.round(h / n * 100)}% 的词</h1><ul class="list card">${list.map((s, k) => `<li><button class="item" data-s="${esc(s)}"><span class="grow en">${esc(s)}</span><span class="end">${res[k].hit}/${res[k].n}</span></button></li>`).join('')}</ul><div class="row"><button class="pri" data-back>完成</button>${ws.length ? `<button id="mk">把漏掉的 ${ws.length} 个词加入单词书</button>` : ''}</div>`); bindBack(); on('[data-s]', x => say(x.dataset.s));
+      if ($('#mk')) $('#mk').onclick = async e => { const b = books.find(b => b.name === '听写漏掉的词'), old = b ? await book(b.id) : []; const add = ws.map(w => { let d = Parse.look(w); d = d.lemma && Parse.look(d.lemma) || d; return { w: d.w, zh: d.zh, p: d.p ? '/' + d.p + '/' : '', syn: '', s: miss[w] }; }); await addBook('听写漏掉的词', Parse.dedupe(old.concat(add))); e.target.disabled = true; toast('已加入“听写漏掉的词”'); }; return; }
+    const s = list[i]; let slow = false, plays = 0, hinted = false;
+    const play = () => { plays++; say(s, { dictation: true, rate: slow ? .7 : P.set.rate }); $('#in').focus(); };
+    deep(`${scene?.title || backBtn}<h1>第 ${i + 1} 句，共 ${list.length} 句</h1><div class="row"><button class="pri" id="sp">🔊 播放</button><button id="sl" aria-pressed="false">慢速</button><button id="hd">提示词数</button></div><p class="sub" id="tip">按 Tab 可以重听。</p><textarea id="in" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" lang="en" aria-label="听写内容"></textarea><div id="out"></div><div class="row"><button class="pri" id="ok">核对</button></div>`); bindBack();
+    const inp = $('#in'); $('#sp').onclick = play; $('#sl').onclick = e => { slow = !slow; e.target.classList.toggle('on', slow); e.target.setAttribute('aria-pressed', slow); play(); }; $('#hd').onclick = () => { hinted = true; $('#tip').textContent = `这句有 ${toks(s).length} 个词，开头是“${s.split(' ')[0]}”。`; };
+    const check = () => {
+      if (inp.disabled) return;
+      if (!toks(inp.value).length) return toast('请先写下听到的内容');
+      const d = diff(s, inp.value), correct = d.o.every(x=>x[1]==='ok');
+      const points = reward('L','dict:'+s,correct,Number(correct),hinted);
+      res[i] = d; d.o.forEach(([w, k]) => { if (k === 'miss') miss[w] = s; }); inp.disabled = true; $('#out').innerHTML = `<div class="card"><b class="reward">${points}</b><p class="en diff">${d.o.map(([w, k]) => `<span class="${k}">${esc(w)}</span>`).join(' ')}</p><p class="sub">对 ${d.hit} / ${d.n}，听了 ${plays} 遍。下划线是漏听或拼错，删除线是多写的。</p><p class="en">${esc(s)}</p>${TRANSLATIONS[s] ? '<p class="translation">译文　'+esc(TRANSLATIONS[s])+'</p>' : ''}</div>`; const b = $('#ok'); b.textContent = scene && i + 1 === list.length ? scene.endLabel : '下一句';
+      if (!correct) {
+        const retry=document.createElement('button');
+        retry.id='retry'; retry.textContent='再听写一次';
+        retry.onclick=()=>{ retry.remove(); $('#out').innerHTML=''; inp.disabled=false; inp.value=''; b.textContent='核对'; b.onclick=check; play(); };
+        b.before(retry);
+      }
+      b.onclick = () => { i++; if (scene) scene.advance(i); step(); }; b.focus(); };
+    $('#ok').onclick = check; inp.onkeydown = e => { if (e.isComposing) return; if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); play(); } else if (e.key === 'Enter') { e.preventDefault(); check(); } }; play();
+  }; step();
+}
+
+/* ---------- 口头作答的公共部分 ---------- */
+/* 作答框：可说可打。sec 建议时长；done(文字, 秒数, 是否口头, 录音地址) */
+function answerBox(el, { done, label = '说完了，看结果', rows = 5 }) {
+  const can = Host.canListen(), mode = () => can ? P.set.voice || 'stt' : 'rec';
+  el.innerHTML = `<textarea rows="${rows}" lang="en" spellcheck="false" aria-label="你的回答" placeholder="点“开始说”，或直接打字"></textarea><p class="sub" data-st>&nbsp;</p><div class="row"><button data-mic>🎙 开始说</button><button class="pri" data-ok>${label}</button>${Host.android ? '<button data-system>系统语音输入</button>' : ''}</div>
+  ${Host.android && can ? `<label class="row sub" style="flex-wrap:nowrap"><input type="checkbox" style="flex:none;width:auto" data-md ${mode() === 'rec' ? 'checked' : ''}> 改为录音回放（手机上录音和转文字不能同时用）</label>` : ''}`;
+  const ta = $('textarea', el), st = $('[data-st]', el), mic = $('[data-mic]', el); let going = false, base = '', used = 0, t0 = 0, tm, url = null, spoke = false;
+  const alternate = $('[data-system]',el), submit = $('[data-ok]',el), toggle = $('[data-md]',el);
+  let busy = false, disposed = false, finishing = null, inSpeech = false;
+  function controls(lock) {
+    busy = lock;
+    mic.disabled = submit.disabled = lock;
+    if (toggle) toggle.disabled = lock || going;
+    if (alternate) alternate.disabled = lock || going;
+  }
+  const off = () => {
+    if (!going) return finishing || Promise.resolve();
+    going = false; clearInterval(tm); used += (Date.now() - t0) / 1000;
+    mic.textContent = '🎙 接着说'; mic.classList.remove('rec');
+    controls(true);
+    finishing = (async () => {
+      const wait = inSpeech ? Host.stopListen() : null;
+      const u = await Host.stopRecord().catch(() => null);
+      if (u) url = u;
+      await wait;
+    })().finally(() => { finishing = null; if (!disposed) controls(false); });
+    return finishing;
+  };
+  leave = () => { disposed = true; off(); };
+  if (alternate) alternate.onclick = async () => {
+    if (busy || going || disposed) return;
+    controls(true); Host.stop(); st.textContent = '等待系统语音输入…';
+    try {
+      const text = await Host.speechDialog();
+      if (disposed || !el.isConnected) return;
+      if (text) { ta.value = (ta.value.trim() + ' ' + text).trim(); spoke = true; }
+      st.textContent = text ? '已追加识别结果，可以修改或继续说。' : '未收到新文字，原回答已保留。';
+    } catch (e) { st.textContent = e.message; }
+    finally { if (!disposed) controls(false); }
+  };
+  mic.onclick = async () => {
+    if (busy || disposed) return;
+    if (going) { await off(); st.textContent = `用时 ${Math.round(used)} 秒。可以改字再提交。`; return; }
+    Host.stop(); const stt = inSpeech = mode() === 'stt'; controls(true);
+    try { if (!stt || !Host.android) await Host.record(); } catch (e) { if (!stt) { controls(false); st.textContent = '麦克风打不开，请检查权限，或直接打字。'; return; } }
+    if (disposed) { Host.stopRecord().catch(()=>{}); return; }
+    going = true; controls(false); spoke = true; t0 = Date.now(); base = ta.value.trim(); mic.textContent = '■ 停'; mic.classList.add('rec');
+    const tick = () => { if (!document.hidden && going) activity(); const s = Math.round(used + (Date.now() - t0) / 1000); st.textContent = `${stt ? '正在转文字' : '正在录音，说完把要点打出来'} ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }; tick(); tm = setInterval(tick, 500);
+    if (stt) Host.listen((fin, mid) => { if (disposed) return; if (fin) base = (base + ' ' + fin).trim(); ta.value = (base + ' ' + (mid || '')).trim(); }, m => { if (m && !disposed) { off(); st.textContent = m; } });
+  };
+  if ($('[data-md]', el)) $('[data-md]', el).onchange = e => { P.set.voice = e.target.checked ? 'rec' : 'stt'; save(); };
+  $('[data-ok]', el).onclick = async () => { if (busy || disposed) return; controls(true); await off(); if (!Host.android) await new Promise(r => setTimeout(r, 250)); if (disposed || !el.isConnected) return; const v = ta.value.trim(); if (v.split(/\s+/).filter(Boolean).length < 2) { controls(false); st.textContent = '还没有内容。录了音也请把要点打成文字，才能核对。'; return; } leave = null; disposed = true; controls(true); ta.readOnly = true; st.textContent = '已提交'; done(v, used, spoke, url); };
+  return ta;
+}
+const hit = (p, t) => new RegExp(p[1], 'i').test(t);
+const ptsHtml = (pts, t) => `<ul class="pts">${pts.map(p => { const y = hit(p, t); return `<li class="${y ? 'y' : 'n'}">${esc(p[0])}${y ? '' : `<br><span class="en sub">${esc(p[2])}</span>`}</li>`; }).join('')}</ul>`;
+function metrics(t, sec, spoke) {
+  const w = toks(t), sents = t.split(/[.!?]+/).filter(s => s.trim()).length, common = new Set('the a an and or but of to in on at is are was were be it i you he she they we my your this that with for as not so have has had do does there their can will would'.split(' ')), c = {};
+  w.forEach(x => { if (!common.has(x)) c[x] = (c[x] || 0) + 1; });
+  const rep = Object.entries(c).filter(([x, n]) => n >= 4).sort((a, b) => b[1] - a[1]).slice(0, 4), fil = (t.match(/\b(um+|uh+|er+|you know|I mean|kind of|sort of|basically|actually)\b/gi) || []).length;
+  const link = Array.from(new Set((t.toLowerCase().match(/\b(because|however|although|therefore|while|for example|for instance|so that|as a result|first(ly)?|then|finally|instead|also|since|whereas|in addition|overall|despite)\b/g) || [])));
+  const wpm = spoke && sec > 5 ? Math.round(w.length / sec * 60) : 0, tips = [];
+  if (w.length < 40) tips.push('内容偏短，试着给每个要点加一个原因或例子。'); if (!link.length) tips.push('没有听到连接词，试试 because、however、for example。'); else if (link.length < 3 && w.length > 60) tips.push('连接词种类少，可以再加一个对比或举例。');
+  if (rep.length) tips.push(`反复用到 ${rep.map(r => r[0]).join('、')}，换个说法。`); if (fil >= 3) tips.push(`口头填充词 ${fil} 处，停顿一下比 um 更好。`); if (wpm && wpm < 90) tips.push('语速偏慢，先用短句保持连贯。'); if (wpm > 170) tips.push('语速偏快，在要点之间停一下。');
+  return `<div class="stat"><div><b>${w.length}</b><span>词</span></div>${wpm ? `<div><b>${wpm}</b><span>词 / 分钟</span></div>` : ''}<div><b>${link.length}</b><span>种连接词</span></div>${spoke ? `<div><b>${fil}</b><span>处填充词</span></div>` : ''}</div>${tips.length ? `<p>${tips.map(esc).join('<br>')}</p>` : ''}`;
+}
+/* 自由论述的结果 */
+function review(el, { pts, ref, t, sec, spoke, url, tip }) {
+  const n = pts.filter(p => hit(p, t)).length;
+  el.innerHTML = `<div class="card"><h2 style="margin-top:0">说到 ${n} / ${pts.length} 个要点</h2>${ptsHtml(pts, t)}${metrics(t, sec, spoke)}${url ? `<audio controls src="${url}"></audio>` : ''}</div><details><summary>看参考说法</summary><p class="en">${esc(ref)}</p>${tip ? `<p class="sub">${esc(tip)}</p>` : ''}<button data-rd>🔊 听参考</button></details><p class="sub">要点靠关键词判断，换了说法可能漏判；语法没有检查，请对照参考自己听一遍。</p>`;
+  $('[data-rd]', el).onclick = () => say(ref.replace(/_{3,}/g, 'something'), { local: true });
+}
+
+/* ---------- 场景 ---------- */
+const sceneLines = {
+  perk: ["An orange sofa faces a low coffee table.","Someone has left a mug near the window.","A guitar stands next to the microphone."],
+  monica: ["There is a yellow frame on the purple door.","The fridge is beside a blue cupboard.","A pot is steaming near the dining table."],
+  roomies: ["Each recliner has a large footrest.","The remote control is beside the pizza box.","A floor lamp stands next to the television."],
+  pivot: ["The sofa is stuck on the staircase.","The handrail makes it hard to turn the corner.","A cardboard box sits below the wall light."],
+  metro: [
+    'The train is waiting at the platform.',
+    'A sign asks passengers to stand behind the yellow line.',
+    'A woman with a suitcase is studying the route map.',
+    'There is a clock above the man checking his phone.',
+    'A queue is forming at the ticket barrier.'
+  ],
+  market: [
+    'A sign shows the price of fresh fruit and vegetables.',
+    'A woman pushing a trolley is looking at the shelves.',
+    'There is milk in the shopping trolley.',
+    'The cashier takes a loaf of bread from the basket at the checkout.'
+  ],
+  pharmacy: [
+    'A green pharmacy sign hangs above the shelves of medicine.',
+    'The pharmacist puts the tablets on the counter.',
+    'A customer with a cold asks for a bottle of cough syrup.',
+    'The patient waiting for a prescription is wearing a scarf.'
+  ],
+  restaurant: [
+    'A painting hangs beside the window.',
+    'A lamp hangs above the table.',
+    'The woman reading the menu is sitting on a wooden chair.',
+    'The man puts two glasses of wine next to the candle.',
+    'The waiter writes their order on a notepad.'
+  ],
+  security: [
+    'The sign points towards the X-ray scanner.',
+    'A passenger puts a laptop in a tray on the conveyor belt.',
+    'A security officer stands beside the metal detector.',
+    'The traveller with a backpack is holding a water bottle.'
+  ],
+  lecture: [
+    'The lecturer uses a pointer to explain the graph on the screen.',
+    'A laptop sits on the lectern below the clock.',
+    'The student raising her hand has an open notebook.',
+    'Several students taking notes are sitting in the front row.'
+  ]
+};
+function roleLesson(t) {
+  return {id:'role-'+t.t, t:t.t, task:t, ...ROLE_STUDY[t.t]};
+}
+function sceneWords(p) {
+  if (p.task) return p.words;
+  const box = document.createElement('div');
+  box.innerHTML = SCENES[p.id];
+  return Array.from(box.querySelectorAll('[data-n]'), g => g.dataset.n.split('|'));
+}
+function sceneLabel(p) {
+  const s = P.sceneStudy?.[p.id], total = sceneWords(p).length;
+  if (!s || s.words.length < total) return `背词 ${s?.words.length || 0}/${total}`;
+  return s.line < (p.lines || sceneLines[p.id]).length ? `听写 ${s.line}/${(p.lines || sceneLines[p.id]).length}` : p.task ? '进入扮演' : '进入描述';
+}
+function studyScene(p) {
+  const words = sceneWords(p), lines = p.lines || sceneLines[p.id];
+  const finish = () => p.task ? role(p.task) : picture(p);
+  P.sceneStudy ||= {};
+  const s = P.sceneStudy[p.id] ||= { words: [], line: 0 };
+  const queue = words.filter(([en]) => !s.words.includes(en));
+  const heading = stage => backBtn + '<h1>' + esc(p.t) + '</h1><p class="sub">' +
+    ['背词', '听写', p.task ? '角色扮演' : '描述'].map((name, i) => i === stage ? '<b>【' + name + '】</b>' : name).join(' → ') + '</p>';
+  function word() {
+    if (!queue.length) { if (!s.line) toast('词语全部掌握，听听它们在句子里怎么用！'); return sentence(); }
+    const [en, zh] = queue[0];
+    deep(heading(0) + `<p>已掌握 ${s.words.length} / ${words.length}</p>
+      <div class="card"><h2>${esc(zh)}</h2><p class="sub">${toks(en).length} 个词 · 首字母 ${esc(en[0])}</p>
+      <form id="spell"><input id="in" lang="en" aria-label="拼写英文" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入英文">
+      <p id="feedback" aria-live="polite"></p><div class="row"><button class="pri" id="checkWord">核对</button><button type="button" id="reveal">先看答案</button><button type="button" id="sound">听发音</button></div></form></div>`);
+    bindBack();
+    const input = $('#in');
+    input.focus();
+    $('#sound').onclick = () => say(en, { dictation: true });
+    const check = pass => {
+      reward('W',p.id+'|'+en,pass);
+      input.readOnly = true;
+      $('#reveal').hidden = true;
+      queue.shift();
+      if (pass) { s.words.push(en); save(); } else queue.push([en, zh]);
+      $('#feedback').textContent = (pass ? '正确 · ' : '稍后再背 · ') + en;
+      $('#checkWord').textContent = queue.length ? '继续背词' : '开始听写';
+      $('#spell').onsubmit = e => { e.preventDefault(); word(); };
+      $('#sound').click();
+    };
+    $('#reveal').onclick = () => check(false);
+    $('#spell').onsubmit = e => { e.preventDefault(); check(toks(input.value).join(' ') === toks(en).join(' ')); };
+  }
+  function sentence() {
+    if (s.line >= lines.length) return finish();
+    dictRun(lines, { start: s.line, title: heading(1), advance: n => { s.line = n; save(); }, endLabel: p.task ? '开始角色扮演' : '进入场景描述', finish });
+  }
+  word();
+}
+
+// Import plain data only. Raw SVG, scripts, URLs and supplied regular expressions are never evaluated.
+function compilePack(x) {
+  function check(ok,msg) { if(!ok) throw Error(msg); }
+  const clean=(t,n=160)=>typeof t==='string' && t.trim().length && t.length<=n && !/[<>&|]/.test(t);
+  check(x?.kind==='harry-scene-v1' && typeof x.id==='string' && /^[a-z][a-z0-9-]{2,40}$/.test(x.id),'请使用 harry-scene-v1 场景文件');
+  check(clean(x.title,36)&&clean(x.prompt,280)&&clean(x.reference,900),'请检查标题、问题和参考回答');
+  check(Array.isArray(x.words)&&x.words.length>=3&&x.words.length<=12&&Array.isArray(x.lines)&&x.lines.length>=2&&x.lines.length<=8,'需要 3 至 12 个词和 2 至 8 句听写');
+  const id='pack-'+x.id, seen=new Set(), lines=[], pts=[];
+  for(const [en,zh] of x.lines) {
+    check(clean(en,240)&&clean(zh,240)&&/[a-z]/i.test(en)&&!Object.prototype.hasOwnProperty.call(TRANSLATIONS,en),'句子无效或与已有题目重复');
+    lines.push(en);
+  }
+  check(new Set(lines).size===lines.length,'请勿重复句子');
+  const body=x.words.map(([en,zh,shapes])=>{
+    check(clean(en,52)&&/^[a-zA-Z]+(?:[ -][a-zA-Z]+)*$/.test(en)&&!seen.has(en.toLowerCase())&&clean(zh,40),'请检查英文词条、释义和重复项');
+    seen.add(en.toLowerCase());
+    check(lines.some(s=>s.toLowerCase().includes(en.toLowerCase())), '听写缺少 '+en);
+    if(x.reference.toLowerCase().includes(en.toLowerCase())) pts.push([zh,en,'Can you describe the '+en+'?']);
+    check(Array.isArray(shapes)&&shapes.length>0&&shapes.length<=18,'每个词需要 1 至 18 个图形');
+    const art=shapes.map(([kind,fill,...v])=>{
+      check(typeof fill==='string'&&/^#[a-fA-F0-9]{6}$/.test(fill)&&v.every(n=>Number.isInteger(n)&&n>=0&&n<=600),'绘图颜色或坐标有误');
+      const [a,b,c,d]=v;
+      if(kind==='box'&&v.length===4&&c&&d&&a+c<=600&&b+d<=380)return `<rect x="${a}" y="${b}" width="${c}" height="${d}" rx="7" fill="${fill}"/>`;
+      if(kind==='oval'&&v.length===4&&c&&d&&a>=c&&b>=d&&a+c<=600&&b+d<=380)return `<ellipse cx="${a}" cy="${b}" rx="${c}" ry="${d}" fill="${fill}"/>`;
+      if(kind==='poly'&&v.length>=6&&v.length<=32&&v.length%2===0&&v.every((n,i)=>!(i%2)||n<=380))return `<polygon points="${v.join(' ')}" fill="${fill}"/>`;
+      throw Error('图形格式或边界有误：'+en);
+    }).join('');
+    return `<g class="obj" tabindex="0" role="button" aria-label="${en}" data-n="${en}|${esc(zh)}">${art}</g>`;
+  }).join('');
+  check(pts.length>=3,'参考回答至少使用三个场景词');
+  check(!SCENES[id],'该场景已存在，换一个 id 再导入');
+  return ()=> {
+    SCENES[id]='<svg viewBox="0 0 600 380" stroke="#43302e" stroke-width="3" stroke-linejoin="round"><path fill="#fff1b5" d="M0 0H600V380H0Z"/><path fill="#eac595" d="M0 280H600V380H0Z"/>'+body+'</svg>';
+    sceneLines[id]=lines;
+    for(const [en,zh] of x.lines) TRANSLATIONS[en]=zh;
+    PICS.push({id,t:x.title,q:x.prompt,ref:x.reference,pts,custom:true});
+  };
+}
+async function installPack(file){
+  try{
+    if(file.size>65536) throw Error('场景文件需小于 64 KB');
+    const item=JSON.parse(await file.text()), add=compilePack(item);
+    const packs=await Host.kv.get('scenePacks')||[];
+    await Host.kv.set('scenePacks',packs.concat([item]));
+    add(); go('scene'); toast('已加入 '+item.title);
+  }catch(e){toast('导入失败 · '+e.message);}
+}
+async function sceneList() {
+  const pics = (await Host.kv.get('pics')) || [];
+  const fan = PICS.map((p,i)=>p.series ? `<button data-p="${i}"><span class="sketch">${SCENES[p.id].replace(/<g class="obj"[^>]+>/g,'<g>')}</span><b>${p.t}</b><small>${sceneLabel(p)}</small></button>` : '').join('');
+  top(`<h1>场景口语</h1><h2>老友记 · 简笔画</h2><p class="sub">看图认地点，背 6 个词，听写 3 句，再用自己的话讲一讲。</p><div class="fanGrid">${fan}</div><h2>我的定制场景</h2><button id="importPack">导入 GPT 场景 JSON</button><ul class="list card">${PICS.map((p,i)=>p.custom?`<li><button class="item" data-p="${i}"><b>${esc(p.t)}</b><span class="end">${sceneLabel(p)}</span></button></li>`:'').join('')}</ul><h2>看图描述</h2><ul class="list card">${PICS.map((p, i) => p.series || p.custom ? '' : `<li><button class="item" data-p="${i}"><b>${p.t}</b><span class="end">${sceneLabel(p)}</span></button></li>`).join('')}${pics.map((p, i) => `<li class="row"><button class="item grow" data-o="${i}"><b>${esc(p.name)}</b><span class="end">我的图片</span></button><button class="txt" data-x="${i}">删除</button></li>`).join('')}</ul><button id="ap">放入自己的图片</button>
+  <h2>角色扮演，完成任务</h2><ul class="list card">${TASKS.map((t, i) => `<li><button class="item" data-k="${i}"><span class="grow"><b>${t.t}</b><br><span class="sub">${t.goal}</span></span><span class="end">${sceneLabel(roleLesson(t))}</span></button></li>`).join('')}</ul>
+  <h2>听对话，再论述</h2><ul class="list card">${TALKS.map((t, i) => `<li><button class="item" data-a="${i}"><b>${t.t}</b><span class="end">${t.who.join(' 和 ')}</span></button></li>`).join('')}</ul>`);
+  $('#importPack').onclick=()=>pickFile('.json,application/json',fs=>installPack(fs[0]));
+  on('[data-p]', x => studyScene(PICS[x.dataset.p])); on('[data-k]', x => studyScene(roleLesson(TASKS[x.dataset.k]))); on('[data-a]', x => talk(TALKS[x.dataset.a]));
+  const free = p => ({ id: '', t: p.name, img: p.img, q: 'Describe this picture in detail. Then say how it makes you feel or what it reminds you of.', pts: [['说出地点或场合', '\\b(this|the) (picture|photo|image|is)|taken (in|at)|shows', 'Where was it taken?'], ['人物或主体', 'man|woman|people|person|child|student|worker|he |she |they |there (is|are)', 'Who or what is the main subject?'], ['正在发生的动作', '\\b(is|are) \\w+ing', 'What is happening?'], ['位置关系', 'left|right|background|foreground|middle|centre|center|next to|behind|front|above|beside', 'Where are things in the picture?'], ['推测', 'might|may|probably|perhaps|seem|look like|looks like|maybe|must be', 'What do you think happened before this?'], ['自己的看法', '\\bI |my |me ', 'What do you think about it?']], ref: 'This picture was taken in ______. In the foreground, there is ______, and in the background I can see ______. The people are ______, so they might be ______. It reminds me of ______.' });
+  on('[data-o]', x => picture(free(pics[x.dataset.o]))); on('[data-x]', async x => { pics.splice(+x.dataset.x, 1); await Host.kv.set('pics', pics); sceneList(); });
+  $('#ap').onclick = () => pickFile('image/*', async fs => { for (const f of fs) { const im = await createImageBitmap(f).catch(() => null); if (!im) { toast(f.name + ' 打不开'); continue; } const k = Math.min(1, 1280 / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = im.width * k; c.height = im.height * k; c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); pics.push({ name: f.name.replace(/\.[^.]+$/, ''), img: c.toDataURL('image/jpeg', .85) }); } await Host.kv.set('pics', pics); sceneList(); });
+}
+function picture(p) {
+  deep(`${backBtn}<h1>${esc(p.t)}</h1><p class="en">${esc(p.q)}</p><div class="scene">${p.img ? `<img src="${p.img}" alt="要描述的图片">` : SCENES[p.id]}</div><p class="sub" id="nm" aria-live="polite">${p.img ? '&nbsp;' : '点图里的东西，可以看到并听到它的英文。先自己说，卡住了再点。'}</p><div id="ans"></div><div id="res"></div>`); bindBack();
+  const tap = g => { const [e, z] = g.dataset.n.split('|'); $('#nm').innerHTML = `<b class="en">${esc(e)}</b> ${esc(z)}`; say(e); };
+  main.querySelectorAll('.obj').forEach(g => { g.onclick = () => tap(g); g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tap(g); } }; });
+  if (sceneLines[p.id]) {
+    const again = document.createElement('button');
+    again.textContent = '重新背词和听写';
+    again.onclick = () => {
+      if (!confirm('重新练习这个场景的全部词语和句子？')) return;
+      delete P.sceneStudy[p.id]; save(); studyScene(p);
+    };
+    main.append(again);
+  }
+  freeAnswer(p);
+}
+function freeAnswer(p) { const f = () => answerBox($('#ans'), { done: (t, sec, spoke, url) => { responseReward(p.t,p.pts,t,spoke); bump('sc'); review($('#res'), { pts: p.pts, ref: p.ref, t, sec, spoke, url }); const b = document.createElement('button'); b.textContent = '再说一遍'; b.onclick = () => { $('#res').innerHTML = ''; f(); }; $('#res').append(b); $('#res').scrollIntoView({ block: 'start' }); } }); f(); }
+function talk(a) {
+  let stop = false; const lines = () => a.lines.map(([w, t]) => `<div class="say ${w ? 'me' : ''}"><small>${a.who[w]}</small><span class="en">${esc(t)}</span></div>`).join('');
+  deep(`${backBtn}<h1>${esc(a.t)}</h1><p class="sub">先听 ${a.who.join(' 和 ')} 的对话，不看文字，听两遍再论述。</p><div class="row"><button class="pri" id="pl">🔊 播放对话</button><button id="tx">看文字</button></div><div id="lines" hidden>${lines()}</div><h2>你来说</h2><p class="en">${esc(a.q)}</p><div id="ans"></div><div id="res"></div>`); bindBack();
+  let playing = false; $('#pl').onclick = async e => { const b = e.target; if (playing) { stop = true; Host.stop(); return; } playing = true; stop = false; b.textContent = '■ 停止'; try { for (const [w, t] of a.lines) { if (stop || !b.isConnected) break; await Host.speak(t, { who: w, rate: P.set.rate }); await new Promise(r => setTimeout(r, 250)); } } catch (x) { toast(x.message); } playing = false; b.textContent = '🔊 再听一遍'; };
+  $('#tx').onclick = e => { const l = $('#lines'); l.hidden = !l.hidden; e.target.textContent = l.hidden ? '看文字' : '收起文字'; }; freeAnswer(a);
+}
+/* 逐轮对话：漏了关键信息，对方会追问，追问一次后给出参考说法再往下走 */
+function role(k) {
+  const log = [], score = []; let i = 0;
+  const bubble = (me, t) => `<div class="say ${me ? 'me' : ''}"><small>${me ? '我' : k.role}</small><span class="en">${esc(t)}</span></div>`;
+  const step = (ask, left, said) => {
+    if (i >= k.turns.length) return end(); const u = k.turns[i], need = left || u.pts, line = ask || u.n; log.push([0, line]);
+    deep(`${backBtn}<h1>${esc(k.t)}</h1><p class="sub">你的任务：${esc(k.goal)}</p><div>${log.map(([m, t]) => bubble(m, t)).join('')}</div><div class="card"><p><b>${ask ? '对方没听到：' + need.map(p => p[0]).join('、') : '第 ' + (i + 1) + ' 步，共 ' + k.turns.length + ' 步：' + esc(u.zh)}</b></p><div id="ans"></div><div class="row"><button class="txt" id="rp">🔊 再听对方说</button><button class="txt" id="hp">给我参考说法</button></div><p class="en" id="ht" hidden>${esc(u.m)}</p></div>`); bindBack();
+    if (!i && !ask) {
+      const reset = document.createElement('button');
+      reset.textContent = '重新背词和听写';
+      reset.onclick = () => {
+        if (!confirm('重新练习这个角色的词语和句子？')) return;
+        const lesson = roleLesson(k);
+        delete P.sceneStudy[lesson.id]; save(); studyScene(lesson);
+      };
+      main.append(reset);
+    }
+    say(line);
+    $('#rp').onclick = () => say(line); let helped = false; $('#hp').onclick = () => { helped = true; $('#ht').hidden = false; };
+    answerBox($('#ans'), { label: '回答', rows: 3, done: (t,sec,spoke) => { responseReward(k.t+'|'+i,u.pts,(said||'')+' '+t,spoke,helped); log.push([1, t]); const full = (said || '') + ' ' + t, miss = need.filter(p => !hit(p, full)); if (!miss.length) { score.push(helped ? 1 : ask ? 1 : 2); i++; return step(); } if (!ask) return step(miss[0][2], miss, full); score.push(0); log.push([1, '（参考）' + u.m]); i++; step(); } });
+    $('#ans').scrollIntoView({ block: 'center' });
+  };
+  const end = () => { bump('sc'); const last = { 2: '一次说清', 1: '经追问或提示完成', 0: '没说到关键信息' }; deep(`${backBtn}<h1>任务完成，做得好！${esc(k.t)}</h1><p>${k.turns.length} 步里 ${score.filter(s => s === 2).length} 步一次说清。</p><ul class="list card">${k.turns.map((u, j) => `<li><button class="item" data-s="${esc(u.m)}"><span class="grow"><b class="${['bad', 'warn', 'good'][score[j]]}">${last[score[j]]}</b> ${esc(u.zh)}<br><span class="en sub">${esc(u.m)}</span></span></button></li>`).join('')}</ul><p class="sub">点一行可以听参考说法。</p><div class="row"><button class="pri" id="ag">再来一次</button><button data-back>换一个任务</button></div>`); bindBack(); on('[data-s]', x => say(x.dataset.s)); $('#ag').onclick = () => role(k); };
+  step();
+}
+
+/* ---------- 英文模拟面试 ---------- */
+function ivList() {
+  const seen = P.set.iv || {};
+  top(`<h1>英文模拟面试</h1><p class="sub">从自我介绍到未来计划，练习回答与追问。</p><button class="pri" id="mock">完整模拟：${MOCK.length} 题，约 3 分钟</button>
+  ${IV_CATS.map((c, k) => `<h2>${c}</h2><ul class="list card">${INTERVIEW.map((q, i) => q.c !== k ? '' : `<li><button class="item" data-q="${i}"><span class="grow"><b>${esc(q.zh)}</b><br><span class="en sub">${esc(q.q)}</span></span><span class="end">${seen[i] !== undefined ? seen[i] + '/' + q.pts.length : ''}</span></button></li>`).join('')}</ul>`).join('')}`);
+  $('#mock').onclick = () => interview(MOCK.slice()); on('[data-q]', x => interview([+x.dataset.q]));
+}
+function interview(ids) {
+  let n = 0; const all = [], full = ids.length > 1; const hear = t => say(t, { local: true });
+  const ask = () => {
+    const id = ids[n], q = INTERVIEW[id];
+    deep(`${backBtn}<h1>${full ? `第 ${n + 1} 题，共 ${ids.length} 题` : esc(q.zh)}</h1><p class="en" style="font-size:21px">${esc(q.q)}</p><p class="sub">建议 ${q.sec} 秒以内${full ? '' : '。' + esc(q.tip)}</p><button class="txt" id="rp">🔊 再听问题</button><div id="ans"></div><div id="res"></div>`); bindBack(); hear(q.q); $('#rp').onclick = () => hear(q.q);
+    answerBox($('#ans'), { label: '答完了', done: (t, sec, spoke, url) => { responseReward('iv:'+id,q.pts,t,spoke); const miss = q.pts.find(p => !hit(p, t)); if (!miss) return result(q, id, t, sec, spoke, url);
+      $('#res').innerHTML = `<h2>追问</h2><p class="en" style="font-size:20px">${esc(miss[2])}</p><div id="fa"></div><button class="txt" id="sk">跳过追问</button>`; hear(miss[2]); $('#res').scrollIntoView({ block: 'start' }); const fin = (t2 = '', s2 = 0, sp2 = false, u2) => result(q, id, t + ' ' + t2, sec + s2, spoke || sp2, url || u2); answerBox($('#fa'), { label: '答完了', rows: 3, done: fin }); $('#sk').onclick = () => { if (leave) { const f = leave; leave = null; f(); } fin(); }; } });
+  };
+  const result = (q, id, t, sec, spoke, url) => {
+    const got = q.pts.filter(p => hit(p, t)).length; (P.ivTime ||= {})[id]=Date.now(); P.set.iv = Object.assign({}, P.set.iv, { [id]: got }); bump('iv'); all.push({ q, t, sec, spoke, url, got }); n++;
+    if (full && n < ids.length) return ask(); if (full) return summary();
+    deep(`${backBtn}<h1>${esc(q.zh)}</h1><p class="en">${esc(q.q)}</p><div class="card"><p class="en">${esc(t)}</p></div><div id="res"></div><div class="row"><button class="pri" id="ag">再答一次</button><button data-back>换一题</button></div>`); bindBack(); review($('#res'), { pts: q.pts, ref: q.ref, t, sec, spoke, url, tip: q.tip }); $('#ag').onclick = () => { n = 0; all.length = 0; ask(); };
+  };
+  const summary = () => { const a = all.reduce((s, x) => s + x.got, 0), b = all.reduce((s, x) => s + x.q.pts.length, 0); deep(`${backBtn}<h1>模拟结束：说到 ${a} / ${b} 个要点</h1>${all.map((x, i) => `<details ${x.got < x.q.pts.length ? 'open' : ''}><summary>${i + 1}. ${esc(x.q.zh)}　${x.got}/${x.q.pts.length}</summary><p class="en">${esc(x.t)}</p><div data-r="${i}"></div></details>`).join('')}`); bindBack(); all.forEach((x, i) => review($(`[data-r="${i}"]`), { pts: x.q.pts, ref: x.q.ref, t: x.t, sec: x.sec, spoke: x.spoke, url: x.url, tip: x.q.tip })); };
+  ask();
+}
+
+/* ---------- 启动 ---------- */
+/* 电脑版：把“单词书”文件夹里新放的文件自动读进来 */
+async function scanFolder() {
+  const l = await Host.pc.list().catch(() => []), bad = [];
+  for (const f of l) { const src = f.name + '|' + f.size + '|' + f.time; if (books.some(b => b.src === src) || (P.set.skip || []).includes(src)) continue;
+    try { const e = await Parse.readBook(f.name, await Host.pc.file('book', f.name), progress('读取新单词书：' + f.name)); if (!e.length) throw new Error('没找到单词'); P.set.book = await addBook(f.name.replace(/\.[^.]+$/, ''), e, src); save(); } catch (e) { if (e.message === '已停下') return; bad.push(f.name + '：' + e.message); } }
+  leave = null; if (bad.length) toast(bad.join('；'));
+}
+/* 手机版：从微信等应用“用其他应用打开”传来的文件 */
+window.nativeFile = async (name, b64) => { await ready; $('#dogNudge')?.remove(); const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); const f = new File([u], name); if (/\.json$/i.test(name)) { if(f.size<=65536 && await f.text().then(t=>{try{return JSON.parse(t).kind==='harry-scene-v1';}catch{return false;}})) return installPack(f); return importProgress(f); } nav('words'); askKind([f]); };
+const ready = (async () => {
+  P = await Host.kv.get('prog'); if (!P && Host.pc) { const t = await Host.pc.restore().catch(() => ''); if (t) P = JSON.parse(t); } P = Object.assign(blank(), P);
+  Parse.loadDict(await fetch('data/dict.tsv').then(r => r.text()));
+  const s = await seeds().catch(() => ({})); books = Object.keys(s).map((n, i) => ({ id: 'seed' + i, name: n, n: s[n].length, built: 1 })).concat((await Host.kv.get('books')) || []);
+  for(const item of await Host.kv.get('scenePacks')||[]) { try{compilePack(item)();}catch(e){console.warn(e.message);} }
+  nav('home'); if (Host.pc) await scanFolder(); await home(); nudge(); startWifi(); if (Host.android) Native.ready();
+})().catch(e => { main.innerHTML = `<p class="load">打不开：${esc(e.message)}</p>`; });
+window.toast = toast;
+})();

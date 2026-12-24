@@ -1,0 +1,16 @@
+/books/
+/data/
+node_modules/
+.env*
+.venv/
+__pycache__/
+*.apk
+*.jks
+*.keystore
+*.pem
+*.lnk
+.gradle/
+local.properties
+build/
+.idea/
+*.log

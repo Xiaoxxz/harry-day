@@ -1,0 +1,29 @@
+![harry day](docs/cover.png)
+
+# harry day
+
+A corgi, ten minutes and a little English. Built for Chinese-speaking learners on Windows and Android. The interface and vocabulary glosses are in Chinese.
+
+- **Red, yellow, green.** Accumulate 10, 20 or 40 minutes across short sessions. Start with a few words, add dictation, then speak about a scene.
+- **Your material.** Import your own vocabulary lists or extract words and sentences from worksheets, PDFs and screenshots. Review OCR results before saving.
+- **Your scenes.** Explore illustrated rooms, practise a role or ask GPT for an original scene. Send [the skill](skills/harry-scene/SKILL.md) and a theme, save the resulting JSON, and import it under 场景. Try [Snow in the Courtyard](examples/palace-snow.json).
+- **Local progress.** Optional private Wi-Fi pairing and JSON backups. Speech recognition and voice synthesis may use the system provider's online services. Practice estimates are informal, not official IELTS scores.
+
+## Run on Windows
+
+Use Python 3.11–3.12, Node.js 22+ and Microsoft Edge. From the repository root:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm install --omit=dev
+.\.venv\Scripts\pythonw.exe -X utf8 pc\serve.py
+```
+
+For tests, install dev dependencies with npm install, set PYTHON to the venv interpreter and run npm test. BROWSER may point to a Chromium executable.
+
+For Android, open android/ in Android Studio with JDK 17, SDK 35 and Gradle 8.11.1. Build a debug APK or sign your own release. Keep signing keys private.
+
+The desktop page listens on loopback port 8778. If you enable pairing, use only a trusted private network and restrict TCP 18778 to your local subnet. A QR invitation expires in five minutes. Treat it as a password. Both devices must be running the community edition. Do not share the data folder.
+
+[中文说明](README.md) · [MIT](LICENSE) · [Third-party notices](NOTICE.md)

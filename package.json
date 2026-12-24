@@ -1,0 +1,14 @@
+{
+  "name": "harry-day",
+  "private": true,
+  "version": "1.9.0",
+  "dependencies": {
+    "qrcode-terminal": "0.12.0"
+  },
+  "scripts": {
+    "test": "node tools/test.js"
+  },
+  "devDependencies": {
+    "puppeteer-core": "26.3.0"
+  }
+}

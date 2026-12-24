@@ -1,0 +1,6 @@
+cryptography>=43
+psutil>=5.9
+pywin32>=306; sys_platform == 'win32'
+numpy
+pillow
+rapidocr-onnxruntime==1.4.4
