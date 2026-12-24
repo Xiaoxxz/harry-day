@@ -63,8 +63,16 @@ const T = {
   },
   'Custom scenes':async b=>{
     const p=await page(b,true);await p.tab('scene');
+    for(const width of [360,1280]){
+      await p.setViewport({width,height:820});
+      ok('empty scene list hidden '+width,await p.$eval('#importPack + .list',e=>!e.childElementCount&&e.getClientRects().length===0));
+    }
     await p.up('#importPack',path.join(__dirname,'../examples/palace-snow.json'));
     await p.waitForSelector('[data-p="10"]',{timeout:5000});
+    for(const width of [1280,360]){
+      await p.setViewport({width,height:820});
+      ok('imported scene visible '+width,await p.$eval('#importPack + .list',e=>e.offsetHeight>40&&e.getBoundingClientRect().top>e.previousElementSibling.getBoundingClientRect().bottom));
+    }
     await p.reload();await p.waitForSelector('.days');await p.tab('scene');
     await p.click('[data-p="10"]');
     ok('custom scene persists',!!await p.$('#spell')&&!p.errs.length,p.errs);

@@ -43,6 +43,8 @@ audio{width:100%}details{margin:10px 0}summary{cursor:pointer;color:var(--acc);p
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 
 /* Keep separate control rows apart even when labels wrap. */
+#importPack + .list:empty{display:none}
+#importPack + .list:not(:empty){margin-top:12px}
 .list.card + #ap {display:block;margin:14px 0 0}
 .card > label.row + .row, .card > .row + .row {margin-top:14px}
 .row > button, .row > select {max-width:100%}
