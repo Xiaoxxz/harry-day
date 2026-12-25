@@ -116,6 +116,15 @@ button.define:focus-visible,button.define:hover{background:var(--soft)}
 #lookAgain input,#searchWord input{min-width:100px;flex:1}
 #reviewBook,[data-check],#wrongList .grow{overflow-wrap:anywhere}
 li[hidden]{display:none!important}
+#reviewActions{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}
+#reviewList{margin-top:0}
+#reviewList .row{gap:6px;flex-wrap:nowrap}
+#reviewList .item>span{min-width:0}
+#reviewList [data-restore]{font-size:14px;padding:8px 10px}
+.reviewPick{display:grid;place-items:center;min-height:44px;width:36px;cursor:pointer}
+.reviewPick input{width:21px;height:21px;accent-color:var(--acc)}
+#reviewPages[hidden]{display:none}
+@media(min-width:900px){#reviewActions{top:52px}}
 
 /* 开源词典的义项和例句 */
 #definition .senses{padding:0;margin:0;list-style:none}

@@ -57,9 +57,52 @@ const SHORT = /^(?:uk|us|it|tv|cd|pc|id|cv|hr|pr|ad|pm|am|ai|eu|un|ok|hi|go|up|n
 // 编号本身可能命中词典。先看版面和编目特征，再做英汉配对。
 const CATALOG = /图书在版编目|中国版本图书馆|C[I1l]P[)）]?数据(?:核字)?|标准书号|ISBN(?:-1[03])?[-:：]?\d{3}|印张[·•]?\d+千字/i;
 const INDEX_ROW = /(?:[②-⑳][\u3400-\u9fff]{1,5}[.。、．]*[Ⅰ-ⅫIVX]{1,5}[.。、．]*(?:[①-⑳]|$)|(?:^|[^A-Za-z])(?:Ⅳ|IV)[.．、:]?[A-Z]\d{2,})/i;
+// 一整行的中英文署名，以及旧版本已经拆成词条的姓名。
+const CREDIT_LINE = /(?:[\u3400-\u9fff]{1,4}[、，,]){2,}[A-Za-z][A-Za-z.'-]+[、，,][\u3400-\u9fff]|[\u3400-\u9fff][、，,][A-Za-z][A-Za-z.'-]+(?:[、，,][\u3400-\u9fff]{1,4}){2,}/;
+const PERSON = /(?:男|女)子?名|人名|姓氏/;
+function creditPair(e) {
+  const zh=String(e.zh||'').replace(/\s+/g,'');
+  if(!/^[\u3400-\u9fff]{1,4}(?:[、，,][\u3400-\u9fff]{1,4})+$/.test(zh)) return false;
+  const meaning=look(e.w)?.zh||'';
+  return PERSON.test(meaning) || (/^[A-Z][a-z]+$/.test(e.w) &&
+    ![...zh].some(c=>hasZh(c) && meaning.includes(c)));
+}
+function scannedBook(b,list) {
+  if(b.scan || /\.(?:pdf|png|jpe?g|bmp|webp)(?:\||$)/i.test(b.src||'')) return true;
+  if(b.scan===false) return false;
+  // 旧同步包没有文件名、来源标志，使用出版痕迹来识别。
+  return list.some(e=>e.scan || /topsage|machine press/i.test(e.w) ||
+    (!e.verified && (creditPair(e) && PERSON.test(look(e.w)?.zh||'') || publicationEntry(e.w,String(e.zh||''),false))));
+}
+
+// 扫描只提供候选拼写。可练习条目从本地词典重新构造，不继承识别出的释义、音标、近义词或例句。
+const studyTerms = new Map(), phrases = new Map();
+function loadGlosses(target, text) {
+  target.clear();
+  for(const line of text.split(/\r?\n/)) {
+    const [w,zh]=line.split('\t');
+    if(w && zh) target.set(w,zh);
+  }
+}
+const loadStudyTerms = text => loadGlosses(studyTerms,text);
+const loadPhrases = text => loadGlosses(phrases,text);
+const normalizedTerm = w => String(w).trim().toLowerCase().replace(/\s+/g,' ');
+const studyTerm = w => studyTerms.get(normalizedTerm(w));
+const phraseGloss = w => phrases.get(normalizedTerm(w));
+function studyEntry(e, scan=false) {
+  if(e.verified) return e;
+  scan=scan || !!e.scan;
+  if(suspect(e,scan)) return null;
+  if(!scan) return e;
+  const w=e.w.trim(), exact=look(w), d=exact?.zh ? exact : baseWord(w);
+  const zh=studyTerm(w)||phraseGloss(w)||d?.zh;
+  if(!zh || !hasZh(zh)) return null;
+  const p=exact?.p ? '/'+exact.p+'/' : '';
+  return {w,zh,p,syn:'',s:'',scan:true};
+}
 const rejectLine = line => {
   const compact = line.replace(/\s+/g,'');
-  return WEB.test(line) || META.test(line) || CATALOG.test(compact) || INDEX_ROW.test(compact);
+  return WEB.test(line) || META.test(line) || CREDIT_LINE.test(compact) || CATALOG.test(compact) || INDEX_ROW.test(compact);
 };
 function publicationPage(boxes) {
   const text = boxes.map(b=>b[4]).join('').replace(/\s+/g,'');
@@ -88,7 +131,10 @@ function suspect(e, scan = false) {
       /^(?:com|www|http[s]?|html?|e-?mail\s*:|telts|ielts|mp|ie|cn|org|net|pdf|tips?)$/i.test(w) ||
       /^(?:机(?:[经超].?汇?|.汇|避)?|注释|大家网|词汇|基础版|提高版|进阶版)$/.test(meaning) ||
       /[<>{}\[\]@_\\=]|[a-z]\d+[a-z]|\.[a-z]{3}/i.test(w)) return true;
+  if (creditPair(e) && (scan || PERSON.test(look(w)?.zh||''))) return true;
   if (!scan) return false;
+  if (PERSON.test(look(w)?.zh||'') && !studyTerm(w)) return true;
+  if (studyTerm(w) || phraseGloss(w)) return false;
   if (w.length < 3 && !SHORT.test(w) || /\s[a-z]\s/.test(w.replace(/ a /g,' '))) return true;
   if (/[^\x00-\x7f]/.test(w.replace(/[’‘–—…]/g,'')) || /\b(?:adi|adv|adj|vt|vi|prep|pron)$/i.test(w)) return true;
   const tokens = w.toLowerCase().split(/[\s/()-]+/).filter(Boolean);
@@ -422,7 +468,7 @@ async function readBook(name, u8, step) {
     if (step) await step(i, n);
     if (kind === 'rows') x.forEach(r => all.push(...fromRow(r)));
     else if (kind === 'text') all.push(...fromLines(x.split('\n')));
-    else if (kind === 'ocr') all.push(...wordsFromBoxes(x,true));
+    else if (kind === 'ocr') for(const e of wordsFromBoxes(x,true)) all.push({...e,scan:true});
     else {
       if (publicationPage(x.boxes)) return;
       const g = gridRows(x.boxes, x.lines);
@@ -484,6 +530,6 @@ function examWords(text) {
   }
   return out.sort((a, b) => b.pick - a.pick || order[a.level] - order[b.level] || a.rank - b.rank);
 }
-const API = { base: '', ocr: async () => { throw new Error('这里没有文字识别功能'); }, loadDict, look, baseWord, suspect, decode, csvRows, fromLine, fromRow, fromLines, wordsFromBoxes, dedupe, readBook, readText, openPdf, storyPage, storySentences, sentences, examWords, unglueText, ocrLines };
+const API = { base: '', ocr: async () => { throw new Error('这里没有文字识别功能'); }, loadDict, loadStudyTerms, studyTerm, loadPhrases, phraseGloss, scannedBook, studyEntry, look, baseWord, suspect, decode, csvRows, fromLine, fromRow, fromLines, wordsFromBoxes, dedupe, readBook, readText, openPdf, storyPage, storySentences, sentences, examWords, unglueText, ocrLines };
 root.Parse = API;
 })(typeof window !== 'undefined' ? window : globalThis);

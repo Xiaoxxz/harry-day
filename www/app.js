@@ -182,19 +182,27 @@ const bump = (k, n = 1) => { const t = today(); t[k] = (t[k] || 0) + n; save(); 
 const color = () => Object.values(P.days[day()] || {}).map(x => x.color).find(Boolean) || '';
 const key = w => w.toLowerCase();
 
-// 旧扫描有时会在括号里的英文字母前断开。展示时只去掉残缺的尾巴。
-function studyEntry(e) {
-  if (e.verified || typeof e.zh !== 'string') return e;
-  const zh=e.zh.replace(/([\u3400-\u9fff])[（(](?:注意|[=＝])\s*$/,'$1');
-  return zh===e.zh ? e : {...e,zh};
+// 只在第一次读取扫描词书或查短语时解压。缺少索引时未收录的短语仍待核对。
+let phraseIndex;
+function ensurePhrases() {
+  if(!phraseIndex) phraseIndex=fetch('data/phrases.bin').then(async res=>{
+    if(!res.ok) throw Error('短语词典未安装');
+    const data=fflate.gunzipSync(new Uint8Array(await res.arrayBuffer()));
+    Parse.loadPhrases(new TextDecoder().decode(data));
+  }).catch(()=>{phraseIndex=null;});
+  return phraseIndex;
 }
 async function book(id, review=false) {
   const b=books.find(b=>b.id===id), raw=await rawBook(id);
   if(!b || b.built) return review ? [] : raw;
-  const scan=/\.(?:pdf|png|jpe?g|bmp|webp)\|/i.test(b.src||'') ||
-    raw.some(e=>e.scan || /topsage|machine press/i.test(e.w));
-  if (review) return raw.filter(e=>Parse.suspect(e,scan));
-  return raw.filter(e=>!Parse.suspect(e,scan)).map(studyEntry);
+  const scan=Parse.scannedBook(b,raw), result=[];
+  if(scan) await ensurePhrases();
+  for(const e of raw) {
+    const item=Parse.studyEntry(e,scan);
+    if(review && !item) result.push(e);
+    if(!review && item) result.push(item);
+  }
+  return result;
 }
 async function rescanBook(b) {
   const name=b.src.split('|')[0];
@@ -209,41 +217,87 @@ async function rescanBook(b) {
     if(!$('#stopit')) return;
     if(!list.length) throw Error('没有识别到词条，保留原词表');
     const updated=Parse.dedupe(previous.filter(e=>e.verified).concat(list));
-    const active=updated.filter(e=>!Parse.suspect(e,true)).length;
+    await ensurePhrases();
+    const active=updated.filter(e=>Parse.studyEntry(e,true)).length;
     if(active && confirm('可练习 '+active+' 条，待核对 '+(updated.length-active)+' 条。替换原词表并保留手动更正吗？'))
       await addBook(b.name,updated,src);
     else toast('已保留原词表');
   }catch(e){if (e.message==='已停下') return; toast(e.message);}
   if($('#stopit')){leave=null;await browse(b.id);}
 }
-async function reviewBook(id) {
+async function reviewBook(id, state={query:'',page:0,picked:new Set()}) {
   const review=await book(id,true), raw=await rawBook(id), b=books.find(b=>b.id===id);
-  deep(backBtn+'<h1>待核对 · '+review.length+'</h1><p class="sub">疑似水印、残词或错配，已从练习中隐藏。可以更正后加入，也可以保留原样。</p>'+
-    '<ul class="list card">'+review.slice(0,100).map((e,i)=>'<li class="row"><button class="item grow" data-check="'+i+'"><span>'+esc(e.w)+'<br><span class="sub">'+esc(e.zh)+'</span></span></button><button data-restore="'+i+'">更正并加入</button></li>').join('')+'</ul>'+
-    (review.length>100?'<button id="nextReview">再看 100 条</button>':''));
+  const {picked}=state, size=30, scan=Parse.scannedBook(b,raw);
+  const selectable=e=>scan && !Parse.suspect(e,true) && /[\u3400-\u9fff]/.test(e.zh||'');
+  const batch=review.some(selectable);
+  deep(backBtn+'<h1>待核对 · '+review.length+'</h1>'+
+    '<p class="sub">这里显示识别原文，暂不进入练习。点单词查词典。'+
+    (batch?'拼写和释义都正确时，勾选后确认加入。':'')+'可疑名单或残词需逐条更正。</p>'+
+    '<input type="text" id="reviewQuery" placeholder="搜索英文或识别原文" aria-label="搜索待核对词条">'+
+    '<div class="row sp" id="reviewActions"><span class="sub" id="reviewCount"></span>'+
+    (batch?'<button class="pri" id="confirmChecked" disabled>确认加入</button>':'')+'</div>'+
+    '<ul class="list card" id="reviewList"></ul>'+
+    '<div class="row sp" id="reviewPages"><button id="prevReview">上一页</button><button id="nextReview">下一页</button></div>');
   bindBack();
-  on('[data-check]',x=>showDefinition(review[x.dataset.check].w));
-  on('[data-restore]',async x=>{
-    const e=review[x.dataset.restore], w=prompt('确认英文',e.w)?.trim();
-    if(!w) return;
-    if(raw.some(a=>a!==e && key(a.w)===key(w))) return toast('词表里已有这个词');
-    const d=Parse.look(w), zh=prompt('确认释义',d?.zh||e.zh);
-    if(zh===null) return;
-    const updated={...e,w,zh,verified:true,p:d?.p?'/'+d.p+'/':'',syn:''};
-    await addBook(b.name,raw.map(a=>a===e?updated:a),b.src);
-    await reviewBook(id);
-  });
-  let offset=0;
-  if($('#nextReview')) $('#nextReview').onclick=()=>{
-    offset=(offset+100)%review.length;
-    const slice=review.slice(offset,offset+100);
-    main.querySelectorAll('[data-check]').forEach((btn,i)=>{
-      const e=slice[i], li=btn.closest('li'); li.hidden=!e;
-      if(e) {btn.dataset.check=offset+i; $('[data-restore]',li).dataset.restore=offset+i; btn.textContent=e.w+'　'+e.zh;}
+  const confirmButton=$('#confirmChecked'), list=$('#reviewList'), query=$('#reviewQuery');
+  query.value=state.query;
+  function refreshSelection() {
+    if(!confirmButton) return;
+    confirmButton.disabled=!picked.size;
+    confirmButton.textContent=picked.size?'确认加入 '+picked.size+' 条':'确认加入';
+  }
+  async function accept(changes) {
+    if(!books.includes(b) || cache[id]!==raw) return toast('词书已更新，请重新打开核对列表');
+    const next=raw.map(e=>{
+      if(!changes.has(e)) return e;
+      const {w,zh}=changes.get(e), d=Parse.look(w);
+      return {w,zh,p:d?.p?'/'+d.p+'/':'',verified:true,syn:'',s:''};
     });
-    if(offset+100>=review.length) offset=-100;
-    scrollTo(0,0);
+    await addBook(b.name,next,b.src,scan);
+    for(const e of changes.keys()) picked.delete(e);
+    if(!list.isConnected) return;
+    if(review.length===changes.size) await browse(id);
+    else await reviewBook(id,state);
+    toast('已加入 '+changes.size+' 条');
+  }
+  function draw() {
+    const q=key(state.query.trim());
+    const matches=review.filter(e=>!q || key(e.w).includes(q) || key(String(e.zh||'')).includes(q));
+    const pages=Math.max(1,Math.ceil(matches.length/size));
+    state.page=Math.max(0,Math.min(state.page,pages-1));
+    const slice=matches.slice(state.page*size,(state.page+1)*size);
+    $('#reviewCount').textContent=matches.length+' 条'+(pages>1?' · 第 '+(state.page+1)+' / '+pages+' 页':'');
+    $('#reviewPages').hidden=pages===1;
+    $('#prevReview').disabled=state.page===0;
+    $('#nextReview').disabled=state.page===pages-1;
+    list.innerHTML=slice.map((e,i)=>'<li class="row">'+
+      (selectable(e)?'<label class="reviewPick"><input type="checkbox" data-pick="'+i+'" aria-label="确认 '+esc(e.w)+'" '+(picked.has(e)?'checked':'')+'></label>':'')+
+      '<button class="item grow" data-check="'+i+'"><span><b class="en">'+esc(e.w)+'</b><br><span class="sub">'+esc(e.zh||'缺少释义')+'</span></span></button>'+
+      '<button data-restore="'+i+'">更正并加入</button></li>').join('') || '<li class="sub">没有匹配的词条</li>';
+    on('[data-check]',x=>showDefinition(slice[x.dataset.check].w));
+    on('[data-pick]',x=>{
+      const e=slice[x.dataset.pick];
+      if(x.checked) picked.add(e); else picked.delete(e);
+      refreshSelection();
+    });
+    on('[data-restore]',async x=>{
+      const e=slice[x.dataset.restore], w=prompt('确认英文',e.w)?.trim();
+      if(!w) return;
+      if(raw.some(a=>a!==e && key(a.w)===key(w))) return toast('词表里已有这个词');
+      const zh=prompt('请核对或填写释义，确认后用于练习',Parse.studyTerm(w)||Parse.phraseGloss(w)||Parse.look(w)?.zh||e.zh||'')?.trim();
+      if(zh) await accept(new Map([[e,{w,zh}]]));
+    });
+    refreshSelection();
+  }
+  if(confirmButton) confirmButton.onclick=async()=>{
+    if(!picked.size || !confirm('已核对所选 '+picked.size+' 条的拼写和释义，加入练习？')) return;
+    await accept(new Map(Array.from(picked,e=>[e,e])));
   };
+  query.oninput=()=>{state.query=query.value;state.page=0;draw();};
+  function turn(by){state.page+=by;draw();scrollTo(0,0);}
+  $('#prevReview').onclick=()=>turn(-1);
+  $('#nextReview').onclick=()=>turn(1);
+  draw();
 }
 async function rawBook(id) {
   if (cache[id]) return cache[id];
@@ -251,10 +305,10 @@ async function rawBook(id) {
   return cache[id] = b.built ? (await seeds())[b.name] : (await Host.kv.get('book:' + id)) || [];
 }
 let _seed; const seeds = () => _seed = _seed || fetch('data/books.json').then(r => r.json());
-async function addBook(name, list, src) {
+async function addBook(name, list, src, scan=list.some(e=>e.scan)) {
   const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), old = books.find(b => !b.built && b.name === name);
   const bid = old ? old.id : id; await Host.kv.set('book:' + bid, list); cache[bid] = list;
-  if (old) { old.n = list.length; old.src = src; old.rev=Date.now(); } else books.push({ id: bid, name, n: list.length, src, rev:Date.now() });
+  if (old) { old.n = list.length; old.src = src; old.scan=scan; old.rev=Date.now(); } else books.push({ id: bid, name, n: list.length, src, scan, rev:Date.now() });
   await Host.kv.set('books', books.filter(b => !b.built)); return bid;
 }
 function grade(w, g) {                                 // g: 2 会 / 1 模糊 / 0 不会 / 9 早就会了
@@ -367,7 +421,10 @@ async function wifiCall(action,body={}) {
 }
 async function snapshot() {
   const own=[];
-  for(const b of books.filter(b=>!b.built)) own.push({id:b.id,name:b.name,rev:b.rev||0,list:await rawBook(b.id)});
+  for(const b of books.filter(b=>!b.built)) {
+    const list=await rawBook(b.id);
+    own.push({id:b.id,name:b.name,rev:b.rev||0,scan:Parse.scannedBook(b,list),list});
+  }
   const {id,days,words,sceneStudy,sents,stories,readCards,removedBooks,clearSents}=P;
   return {version:1,prog:{id,days,words,sceneStudy,sents,stories,readCards,removedBooks,clearSents},own};
 }
@@ -389,10 +446,14 @@ async function receiveSync(data){
   for(const item of data.own){
     if(!/^b[a-z0-9]+$/.test(item.id)||!Array.isArray(item.list)||typeof item.name!=='string') continue;
     const old=books.find(b=>b.id===item.id);
+    // 同一版旧词书只补来源，不覆盖本机原文和人工修改。
+    if(old && (old.rev||0)===item.rev && item.scan===true && old.scan===undefined) {
+      old.scan=true; changed=true;
+    }
     if((old && (old.rev||0)>=item.rev) || (P.removedBooks[item.id]||-1)>=item.rev) continue;
     await Host.kv.set('book:'+item.id,item.list);
     cache[item.id]=item.list;
-    const meta={name:item.name,id:item.id,n:item.list.length,rev:item.rev};
+    const meta={name:item.name,id:item.id,n:item.list.length,rev:item.rev,scan:Parse.scannedBook(item,item.list)};
     if(old) Object.assign(old,meta); else books.push(meta);
     changed=true;
   }
@@ -587,7 +648,10 @@ function showDefinition(word,context={}) {
   const ipa=exact?.p || (!exact && key(w)===key(base) && d?.p);
   const phonetic=ipa ? '/'+ipa+'/' : context.p||'';
   const meaning=exact?.zh || d?.zh;
-  const hint=context.zh && context.zh!==meaning ? '<p>词书　'+esc(context.zh)+'</p>' : '';
+  const term=Parse.studyTerm(w);
+  const hint=(!context.scan || context.verified) && context.zh && context.zh!==meaning
+    ? '<p>'+(context.verified?'已确认':'词书')+'　'+esc(context.zh)+'</p>'
+    : term && term!==meaning ? '<p>常用释义　'+esc(term)+'</p>' : '';
   const pair=context.pair;
   const other=pair && (w===pair[0]?pair[1]:pair[0]);
   const s=context.s;
@@ -615,10 +679,11 @@ function showDefinition(word,context={}) {
     let failed=false;
     const [wn,[en,forms,full]]=await Promise.all([
       Lexicon.wordnet(w,base).catch(()=>{failed=true;return null;}),
-      Lexicon.details(base)
+      Lexicon.details(base),
+      /[ -]/.test(w) ? ensurePhrases() : null
     ]);
     if(!ext.isConnected) return false;
-    const chinese=(key(base)===key(w) && full) || meaning || wn?.z || (wn && Parse.look(wn.w)?.zh);
+    const chinese=(key(base)===key(w) && full) || meaning || Parse.phraseGloss(w) || wn?.z || (wn && Parse.look(wn.w)?.zh);
     if(chinese) {
       $('#cnHead',dialog).hidden=false;
       cn.innerHTML=esc(chinese).replace(/；/g,'<br>');
@@ -690,10 +755,20 @@ async function mistakesPage(){
       const match=q.match(/^[RLW]\|(?:card|word):(.+)$/);
       if(match && !r.first && !all.has(key(match[1]))) all.set(key(match[1]),{w:match[1]});
     }
-  // 旧错词也可能带着误识别的书目信息，只屏蔽展示，保留原始记录。
+  // 旧错词可能没有来源标记。对照原始扫描词书，避免查错词时重新显示旧配对。
+  const scanned=new Set();
+  for(const b of books.filter(b=>!b.built)) {
+    const raw=await rawBook(b.id);
+    if(Parse.scannedBook(b,raw)) for(const e of raw) if(!e.verified) scanned.add(key(e.w));
+  }
+  if(scanned.size || Array.from(all.values()).some(e=>e.scan)) await ensurePhrases();
   const entries=Array.from(all.values(),e=>{
-    if(!e.zh || !Parse.suspect(e,!!e.scan)) return studyEntry(e);
-    return e.s ? {w:e.w,s:e.s,pair:e.pair,time:e.time} : null;
+    const scan=e.scan || scanned.has(key(e.w));
+    if(!scan && !e.zh) return e;
+    const item=Parse.studyEntry(e,scan);
+    const sentence=e.s && 'pair' in e ? {s:e.s,pair:e.pair} : null;
+    if(!item) return sentence ? {w:e.w,time:e.time,...sentence} : null;
+    return item===e ? e : {...item,time:e.time,...sentence};
   }).filter(Boolean).sort((a,b)=>(b.time||0)-(a.time||0));
   deep(backBtn+'<h1>错词本 · '+entries.length+'</h1><p class="sub">点单词查看详细释义。听写保留最近一次错句。</p>'+
     '<input type="text" id="wrongQuery" placeholder="搜索错词" aria-label="搜索错词"><ul class="list card" id="wrongList"></ul>'); bindBack();
@@ -768,8 +843,9 @@ async function importExam(files) {
 }
 async function browse(id) {
   const l = await book(id), b = books.find(b => b.id === id); let q = '';
-  const hidden=(await rawBook(id)).length-l.length;
-  deep(`${backBtn}<h1>${esc(b.name)}</h1>${hidden ? `<button id="reviewBook">待核对 ${hidden}</button>` : ""}<p class="sub">点单词可查详细释义和发音</p><input type="text" id="q" placeholder="搜英文或中文" aria-label="搜索"><ul class="list card" id="ls"></ul>`); bindBack();
+  const raw=await rawBook(id), hidden=raw.length-l.length;
+  const note=!b.built && Parse.scannedBook(b,raw) ? '扫描词使用离线词典或你确认的释义。' : '';
+  deep(`${backBtn}<h1>${esc(b.name)}</h1>${hidden ? `<button id="reviewBook">待核对 ${hidden}</button>` : ""}<p class="sub">${note}点单词可查详细释义和发音。</p><input type="text" id="q" placeholder="搜英文或中文" aria-label="搜索"><ul class="list card" id="ls"></ul>`); bindBack();
   const draw = () => { const r = l.filter(e => !q || e.w.toLowerCase().includes(q) || e.zh.includes(q)); $('#ls').innerHTML = r.slice(0, 300).map(e => { const s = P.words[key(e.w)]; return `<li><button class="item" data-s="${esc(e.w)}"><span class="grow"><b class="en">${esc(e.w)}</b> <span class="ph sub">${esc(e.p)}</span><br><span class="sub">${esc(e.zh)}${e.syn ? ' ≈ ' + esc(e.syn) : ''}</span></span><span class="end">${s ? s.k ? '已会' : s.b >= 4 ? '记牢' : '在学' : ''}</span></button></li>`; }).join('') + (r.length > 300 ? `<li class="sub">还有 ${r.length - 300} 个，搜索可缩小范围</li>` : ''); on('[data-s]', x => showDefinition(x.dataset.s,r.find(e=>e.w===x.dataset.s))); }; draw();
   if($('#reviewBook')) $('#reviewBook').onclick=()=>reviewBook(id);
   if(Host.pc && /\.pdf\|/i.test(b.src||'')) {
@@ -1285,6 +1361,7 @@ window.nativeFile = async (name, b64) => { await ready; $('#dogNudge')?.remove()
 const ready = (async () => {
   P = await Host.kv.get('prog'); if (!P && Host.pc) { const t = await Host.pc.restore().catch(() => ''); if (t) P = JSON.parse(t); } P = Object.assign(blank(), P);
   Parse.loadDict(await fetch('data/dict.tsv').then(r => r.text()));
+  Parse.loadStudyTerms(await fetch('data/study.tsv').then(r=>r.ok?r.text():'').catch(()=>''));
   const s = await seeds().catch(() => ({})); books = Object.keys(s).map((n, i) => ({ id: 'seed' + i, name: n, n: s[n].length, built: 1 })).concat((await Host.kv.get('books')) || []);
   for(const item of await Host.kv.get('scenePacks')||[]) { try{compilePack(item)();}catch(e){console.warn(e.message);} }
   nav('home'); if (Host.pc) await scanFolder(); await home(); nudge(); startWifi(); if (Host.android) Native.ready();

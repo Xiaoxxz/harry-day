@@ -29,6 +29,89 @@ async function passRole(p,index) {
   },index);
 }
 const T = {
+  '扫描释义核验与批量确认': async b=>{
+    const p=await page(b,true);
+    await p.evaluate(async()=>{
+      const list=[{w:'Emily',zh:'甲、李某某'},{w:'orange juice',zh:'识别字样'},
+        ...Array.from({length:34},(_,i)=>({w:'five penguins '+i,zh:'核对内容'+i}))];
+      await Host.kv.set('book:btest',list);
+      await Host.kv.set('books',[{id:'btest',name:'旧同步词表',n:list.length,rev:1}]);
+      const prog=await Host.kv.get('prog')||{set:{rate:1}};
+      prog.set.book='btest';await Host.kv.set('prog',prog);
+    });
+    await p.reload();await p.waitForSelector('.days');if(await p.$('#dogLater'))await p.click('#dogLater');
+    await p.tab('words');await p.click('#see');await p.waitForSelector('#reviewBook',{timeout:5000});
+    ok('旧同步词表可识别来源，短语按完整词条查开源词典',(await p.tx('#ls')).includes('橘子汁') &&
+      !/Emily|识别字样|核对内容/.test(await p.tx('#ls')));
+    await p.click('#reviewBook');await p.waitForSelector('#confirmChecked');
+    ok('可疑署名只允许更正，未勾选时不能直接加入',!await p.$('[data-pick="0"]') && await p.$eval('#confirmChecked',e=>e.disabled));
+    await p.setViewport({width:320,height:680});
+    ok('待核对在窄屏不溢出',await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
+      [...document.querySelectorAll('#reviewList .row')].every(row=>row.scrollWidth<=row.clientWidth+1)));
+    await p.click('[data-pick="1"]');await p.click('#nextReview');
+    ok('翻页保留勾选', (await p.tx('#reviewCount')).includes('2 / 2') && (await p.tx('#confirmChecked')).includes('1'));
+    await p.type('#reviewQuery','penguins 32');await p.click('[data-pick="0"]');
+    ok('跨页搜索只选中指定原词条',(await p.tx('#confirmChecked')).includes('2') &&
+       await p.$$eval('[data-check]',a=>a.length===1 && a[0].innerText.includes('32')));
+    await p.click('#confirmChecked');
+    await p.waitForFunction(()=>document.querySelector('h1')?.innerText.includes('33'),{timeout:5000});
+    const rows=await p.evaluate(async()=>(await Host.kv.get('book:btest')).filter(e=>e.verified).map(e=>e.zh));
+    ok('只确认勾选过的原文，其他候选保持待核对',JSON.stringify(rows)===JSON.stringify(['核对内容0','核对内容32']) && !p.errs.length,{rows,errors:p.errs});
+  },
+  '扫描释义核验': async b=>{
+    const p=await page(b,true);
+    const checks=await p.evaluate(async()=>{
+      const credits={w:'Emily',zh:'甲、李某某'},bad={w:'thousand',zh:'干',p:'/BAD/',syn:'BAD',s:'BAD'};
+      const phrase={w:'end of term',zh:'错误配对'},unknown={w:'five penguins',zh:'误认短语'};
+      const edited={w:'harbour',zh:'我核对过的词义',verified:true};
+      const items=[credits,bad,phrase,unknown,edited];
+      await Host.kv.set('book:bscan',items);
+      await Host.kv.set('books',[{id:'bscan',src:'sample.pdf|123|1',name:'旧扫描',n:items.length,rev:4}]);
+      await Host.kv.set('mistakes',[['emily',credits],['thousand',bad],['end of term',phrase]]);
+      const prog=await Host.kv.get('prog')||{set:{rate:1}};prog.set.book='bscan';prog.set.mode='card';
+      await Host.kv.set('prog',prog);
+      const project=(e)=>Parse.studyEntry(e,true);
+      const cleaned=project(bad);
+      return {
+        credit:!Parse.fromLine('甲、李某某、Emily、张某、乙').length && !project(credits) &&
+          !project({w:'John',zh:'甲、张某'}) && Parse.scannedBook({},items),
+        safe:cleaned?.zh.includes('千') && !JSON.stringify(cleaned).includes('BAD') &&
+          project({w:'waist',zh:'易混'})?.zh.includes('腰') && !project(unknown) &&
+          project({w:'major',zh:'某某'})?.zh.includes('专业') && project(phrase)?.zh==='学期末',
+        sources:Parse.studyEntry({...bad,scan:true})?.zh===cleaned.zh && project(edited)===edited &&
+          Parse.studyEntry(phrase)===phrase && !Parse.scannedBook({scan:false},[phrase]) &&
+          Parse.scannedBook({src:'sample.pdf|10|20'},[]) && Parse.scannedBook({scan:true},[]),
+        name:Parse.look('Emily')?.zh.includes('女子名') && project({...credits,verified:true,zh:'埃米莉'})?.zh==='埃米莉'
+      };
+    });
+    ok('名单、错误释义、未知短语和手动更正分别处理',Object.values(checks).every(Boolean),checks);
+    await p.reload();await p.waitForSelector('.days');if(await p.$('#dogLater'))await p.click('#dogLater');
+    await p.tab('words');await p.click('#see');await p.waitForSelector('#reviewBook',{timeout:5000});
+    const text=await p.tx('#ls');
+    ok('词表只显示可信释义',!/(?:Emily|李某某|错误配对|BAD|误认短语|干)/.test(text) &&
+      text.includes('千') && text.includes('学期末') && text.includes('我核对过的词义') && (await p.tx('#reviewBook')).includes('2'),text);
+    await p.click('#ls [data-s="thousand"]');await p.waitForSelector('#definition');
+    ok('详情不再追加扫描错义',(await p.tx('#cnDef')).includes('千') && !/词书|BAD|干/.test(await p.tx('#definition')));
+    await p.click('#closeDef');await p.click('#reviewBook');await p.waitForSelector('[data-check]');
+    await p.click('[data-check="0"]');await p.waitForSelector('#definition');
+    ok('名单中的名字仍能单独查词',(await p.tx('#cnDef')).includes('女子名') && !(await p.tx('#definition')).includes('李某某'));
+    await p.click('#closeDef');await p.tab('words');await p.click('#more');await p.waitForSelector('#rev');
+    await p.click('#rev');ok('实际背词卡片不用扫描内容',(await p.tx('.word'))==='thousand' &&
+      (await p.tx('#inf')).includes('千') && !/BAD|干/.test(await p.tx('#inf')));
+    await p.tab('words');await p.click('#wrongBook');await p.waitForSelector('[data-wrong]');
+    const wrong=await p.tx('#wrongList');
+    await p.click('[data-wrong]');await p.waitForSelector('#definition');
+    ok('旧错词和查词弹窗均不再显示误配',!/(Emily|李某某|错误配对|BAD|干)/.test(wrong+await p.tx('#definition')) &&
+      wrong.includes('千') && wrong.includes('学期末'),wrong);
+    ok('隔离保留原始词书和历史记录',await p.evaluate(async()=>
+      (await Host.kv.get('book:bscan'))[1].zh==='干' && (await Host.kv.get('mistakes')).length===3));
+    await p.click('#closeDef');await p.tab('words');await p.click('#see');await p.waitForSelector('#reviewBook');
+    await p.click('#reviewBook');await p.waitForSelector('[data-restore="1"]');
+    await p.evaluate(()=>{const input=['five penguins','五只企鹅'];window.prompt=()=>input.shift();});
+    await p.click('[data-restore="1"]');await p.waitForFunction(()=>document.querySelectorAll('[data-restore]').length===1,{timeout:4000});
+    await p.tab('words');await p.click('#see');await p.waitForSelector('#ls');
+    ok('手动核对的短语可练习，其他条目仍受保护',(await p.tx('#ls')).includes('五只企鹅') && !/BAD|李某某/.test(await p.tx('#ls')));
+  },
   '书前编目隔离': async b=>{
     const p=await page(b,true);
     const result=await p.evaluate(async()=>{
@@ -364,7 +447,11 @@ const T = {
     const backup={kind:'ielts-progress',prog:{id:'old',set:{},words:{bakery:{b:2,t:2}},days:{[d]:{old:{studyMs:600000,tenths:23}}},sents:['A small kitchen.'],stories:[{title:'Short story',lines:['A small kitchen.'],done:1}],sceneStudy:{metro:{words:['train'],line:0}}}};
     await mobile.evaluate(o=>nativeFile('old.json',btoa(JSON.stringify(o))),backup);
     await pc.evaluate(()=>nativeFile('pc.json',btoa(JSON.stringify({kind:'ielts-progress',prog:{words:{station:{b:1,t:3}},days:{},sents:[]}}))));
-    await mobile.evaluate(async()=>{ await Host.kv.set('books',[{id:'btest',name:'animals',n:1,rev:4}]);await Host.kv.set('book:btest',[{w:'puppy',zh:'dog'}]);});
+    await mobile.evaluate(async()=>{
+      await Host.kv.set('books',[{id:'btest',name:'animals',n:1,rev:4},{id:'bsheet',name:'old sheet',src:'sample.pdf|10|20',n:1,rev:6}]);
+      await Host.kv.set('book:btest',[{w:'puppy',zh:'dog'}]);
+      await Host.kv.set('book:bsheet',[{w:'waist',zh:'易混'}]);
+    });
     await mobile.reload();await mobile.waitForSelector('.days');
     await mobile.evaluate(()=>{Native.wifi=(a,d,id)=>testWifi(a,d).then(v=>nativeDone(id,true,v),e=>nativeDone(id,false,e.message))});
     await mobile.evaluate(code=>pairComputer(code),code);
@@ -378,6 +465,11 @@ const T = {
       ok('backup and repeat sync',prog.days[d].old.tenths===23&&prog.days[d].old.studyMs===600000&&prog.words.station&&prog.words.bakery&&prog.sents.length===1&&prog.sceneStudy.metro.words.length===1);
       const own=await device.evaluate(()=>Host.kv.get('books'));
       ok('custom book',own?.some(x=>x.name.includes('animals')),own);
+      ok('扫描词书同步保留来源和原始记录',await device.evaluate(async()=>{
+        const b=(await Host.kv.get('books')).find(x=>x.id==='bsheet');
+        const list=await Host.kv.get('book:bsheet');
+        return b && list && list[0].zh==='易混' && Parse.studyEntry(list[0],Parse.scannedBook(b,list))?.zh.includes('腰');
+      }));
     }
     await pc.click('#wifiOff');await sl(600);
   },
@@ -386,6 +478,7 @@ const T = {
     await p.evaluate(()=>localStorage.removeItem('dogNudgeDay'));
     await p.reload();await p.waitForSelector('#dogNudge[open]',{timeout:4000});
     ok('harry day theme',await p.evaluate(()=>document.title==='harry day' && getComputedStyle(document.body).backgroundColor==='rgb(255, 241, 181)' && getComputedStyle(document.querySelector('#dogLater')).backgroundColor==='rgb(193, 219, 232)' && getComputedStyle(document.querySelector('#dogStart')).backgroundColor==='rgb(67, 48, 46)'));
+    await p.waitForFunction(()=>document.querySelector('#dogNudge img')?.complete,{timeout:5000});
     ok('dog art',await p.evaluate(()=>document.querySelector('#dogNudge img').naturalWidth>0));
     await p.click('#dogStart');await p.waitForSelector('[data-tab=words][aria-current]');
     await p.reload();await p.waitForSelector('.days');
